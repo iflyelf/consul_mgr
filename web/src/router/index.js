@@ -76,6 +76,12 @@ const routes = [
         meta: { title: '角色管理', requiresAdmin: true }
       },
       {
+        path: 'tokens',
+        name: 'Tokens',
+        component: () => import('@/views/Tokens.vue'),
+        meta: { title: 'API 令牌', requiresAdmin: true }
+      },
+      {
         path: 'settings',
         name: 'Settings',
         component: () => import('@/views/Settings.vue'),

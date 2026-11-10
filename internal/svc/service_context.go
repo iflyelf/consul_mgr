@@ -3,6 +3,7 @@ package svc
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/zeromicro/go-zero/core/stores/sqlx"
 
 	"github.com/iflyelf/consul_mgr/internal/config"
+	"github.com/iflyelf/consul_mgr/internal/logic/apitoken"
 	"github.com/iflyelf/consul_mgr/internal/logic/userfield"
 	"github.com/iflyelf/consul_mgr/internal/pkg/cache"
 	"github.com/iflyelf/consul_mgr/internal/pkg/casdoor"
@@ -182,6 +184,9 @@ func NewServiceContext(c *config.Config) *ServiceContext {
 	if err := initSchema(db, *c); err != nil {
 		log.Fatalf("初始化数据库失败: %v", err)
 	}
+	// 令牌管理迁移：旧版「设置 → 服务间 API」的静态令牌转为「API 令牌」页面令牌，
+	// 保证升级后已接入的 upgrade_mgr 等调用方无需改动。
+	migrateLegacyServiceToken(db)
 
 	// 加载页面设置（DB 优先 / env 兜底），在初始化 Casdoor 客户端前应用
 	cfgStore := config.NewStore(c)
@@ -382,6 +387,9 @@ func initSchema(db *sql.DB, c config.Config) error {
 	if err := createUserFieldSyncTables(db); err != nil {
 		return err
 	}
+	if err := createApiTokenTable(db); err != nil {
+		return err
+	}
 	if err := userfield.NewLogic(sqlx.NewSqlConnFromDB(db)).SeedBuiltin(context.Background()); err != nil {
 		log.Printf("⚠️ 初始化内置用户字段失败: %v", err)
 	}
@@ -406,6 +414,58 @@ func createAppSettingsTable(db *sql.DB) error {
 	`
 	_, err := db.Exec(schema)
 	return err
+}
+
+// createApiTokenTable 创建服务间 API 令牌表（页面生成，仅存哈希）
+func createApiTokenTable(db *sql.DB) error {
+	schema := `
+	CREATE TABLE IF NOT EXISTS api_tokens (
+		id BIGSERIAL PRIMARY KEY,
+		username VARCHAR(128) NOT NULL DEFAULT '',
+		name VARCHAR(128) NOT NULL DEFAULT '',
+		token_hash VARCHAR(64) NOT NULL UNIQUE,
+		token_prefix VARCHAR(64) NOT NULL DEFAULT '',
+		expires_at TIMESTAMPTZ,
+		enabled BOOLEAN NOT NULL DEFAULT TRUE,
+		last_used_at TIMESTAMPTZ,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
+	CREATE INDEX IF NOT EXISTS idx_api_tokens_created ON api_tokens(created_at DESC);
+	`
+	_, err := db.Exec(schema)
+	return err
+}
+
+// migrateLegacyServiceToken 把「设置 → 服务间 API」的旧静态令牌迁移到 api_tokens。
+//
+// 令牌管理已迁移到独立页面，旧设置项不再出现在设置页。为了不让已接入的
+// upgrade_mgr 等调用方失效，启动时把旧令牌（明文不变）导入为一条页面令牌，
+// 然后删除旧设置行，避免下次再迁移。
+func migrateLegacyServiceToken(db *sql.DB) {
+	var value string
+	err := db.QueryRow(`SELECT value FROM app_settings WHERE key='service_api.token'`).Scan(&value)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("⚠️ 读取历史服务令牌失败（跳过迁移）: %v", err)
+		}
+		return
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		// 旧设置存在但为空：直接清掉，避免长期留一条无意义记录。
+		_, _ = db.Exec(`DELETE FROM app_settings WHERE key='service_api.token'`)
+		return
+	}
+	if err := apitoken.NewLogic(sqlx.NewSqlConnFromDB(db)).
+		ImportLegacyToken(context.Background(), value); err != nil {
+		log.Printf("⚠️ 迁移历史服务令牌失败（旧令牌仍可通过配置文件/环境变量使用）: %v", err)
+		return
+	}
+	if _, err := db.Exec(`DELETE FROM app_settings WHERE key='service_api.token'`); err != nil {
+		log.Printf("⚠️ 清理旧服务令牌设置失败: %v", err)
+		return
+	}
+	log.Println("ℹ️ 已将「设置 → 服务间 API」的令牌迁移到「API 令牌」页面（名称：历史静态令牌（自动迁移））")
 }
 
 // createUserFieldDefsTable 创建用户字段定义表（与 FlyIAM 结构对齐）

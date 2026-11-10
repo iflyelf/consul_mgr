@@ -152,12 +152,9 @@ var Registry = []Item{
 			}
 		}},
 
-	// 服务间 API（入站）：供 upgrade_mgr 等平台只读拉取主机清单
-	{Key: "service_api.token", Group: "服务间 API",
-		Label: "入站服务令牌（留空关闭；upgrade_mgr 用 X-Service-Token 携带此值拉取主机清单）",
-		Type:  "secret", Secret: true,
-		Get: func(c *config.Config) string { return c.ServiceAPI.Token },
-		Set: func(c *config.Config, v string) { c.ServiceAPI.Token = strings.TrimSpace(v) }},
+	// 服务间 API 令牌已迁移到独立的「API 令牌」页面（/api/tokens），
+	// 不再出现在设置页；配置文件仍可用 CONSUL_MGR_SERVICE_API_TOKEN 提供静态令牌，
+	// 以兼容纯配置文件部署。旧的数据库设置会在启动时自动迁移（见 svc）。
 
 	// FlyIAM 集成（同步用户字段定义）
 	{Key: "flyiam.api_endpoint", Group: "FlyIAM 集成", Label: "FlyIAM API 地址", Type: "string",

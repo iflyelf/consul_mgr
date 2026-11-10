@@ -94,8 +94,9 @@ Permission:
 
 # 服务间 API（入站）：供 upgrade_mgr 等平台只读拉取主机清单
 #
-# 留空表示关闭：相关路由仍注册，但一律返回 503，不暴露任何数据。
-# upgrade_mgr 在「设置 → consul_mgr 对接」填写同一个令牌即可同步。
+# 令牌推荐在页面「API 令牌」生成（数据库存储、可吊销、可批量删除），生成后
+# 填入 upgrade_mgr 的「设置 → consul_mgr 对接」即可同步。
+# 这里的静态令牌仅用于配置文件/环境变量部署，配置后与页面令牌同时有效；
 # 建议用环境变量 CONSUL_MGR_SERVICE_API_TOKEN 覆盖，不要提交到仓库。
 ServiceAPI:
   Token: ""

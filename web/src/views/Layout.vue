@@ -106,7 +106,7 @@
 import { useRouter } from 'vue-router'
 import { computed } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { UserFilled, User, Avatar, SwitchButton, Grid, Connection, Monitor, ArrowDown, OfficeBuilding, SetUp, Setting } from '@element-plus/icons-vue'
+import { UserFilled, User, Avatar, SwitchButton, Grid, Connection, Monitor, ArrowDown, OfficeBuilding, SetUp, Setting, Key } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
 import { useThemeStore } from '@/store/theme'
 
@@ -115,11 +115,18 @@ const userStore = useUserStore()
 const themeStore = useThemeStore()
 
 // 主导航
-const menus = [
+const baseMenus = [
   { path: '/groups', label: '服务组管理', icon: Grid },
   { path: '/services', label: 'Services 管理', icon: Connection },
   { path: '/instances', label: 'Instances 管理', icon: Monitor }
 ]
+
+// 「API 令牌」为服务间调用凭证，仅管理员可见（与系统设置同权限）。
+const menus = computed(() => (
+  userStore.isAdmin
+    ? [...baseMenus, { path: '/tokens', label: 'API 令牌', icon: Key }]
+    : baseMenus
+))
 
 // 人员组织子菜单
 const orgMenus = [
@@ -133,7 +140,7 @@ const orgMenus = [
 const isOrgActive = computed(() => orgMenus.some(o => router.currentRoute.value.path.startsWith(o.path)))
 
 // 移动端导航（普通用户隐藏「人员组织」子菜单）
-const mobileMenus = computed(() => (userStore.isAdmin ? [...menus, ...orgMenus] : menus))
+const mobileMenus = computed(() => (userStore.isAdmin ? [...menus.value, ...orgMenus] : menus.value))
 
 const handleOrgNav = (path) => {
   router.push(path)

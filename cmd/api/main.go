@@ -22,8 +22,10 @@ import (
 	serviceHandler "github.com/iflyelf/consul_mgr/internal/handler/service"
 	settingHandler "github.com/iflyelf/consul_mgr/internal/handler/setting"
 	teamHandler "github.com/iflyelf/consul_mgr/internal/handler/team"
+	tokenHandler "github.com/iflyelf/consul_mgr/internal/handler/token"
 	userHandler "github.com/iflyelf/consul_mgr/internal/handler/user"
 	userFieldHandler "github.com/iflyelf/consul_mgr/internal/handler/userfield"
+	"github.com/iflyelf/consul_mgr/internal/logic/apitoken"
 	userfieldLogic "github.com/iflyelf/consul_mgr/internal/logic/userfield"
 	"github.com/iflyelf/consul_mgr/internal/middleware"
 	"github.com/iflyelf/consul_mgr/internal/svc"
@@ -130,10 +132,11 @@ func registerHandlers(server *rest.Server, ctx *svc.ServiceContext) {
 	casdoorAuth := middleware.NewCasdoorAuthMiddleware(ctx.Casdoor)
 	permissionMw := middleware.NewPermissionMiddleware(ctx.Casdoor, ctx.RawDB)
 	auditMw := middleware.NewAuditMiddleware(ctx)
-	// 服务间只读 API 的令牌校验；每次请求读当前配置快照，页面改完即时生效。
+	// 服务间只读 API 的令牌校验；支持页面「API 令牌」生成的令牌与配置静态令牌，
+	// 每次请求读当前配置快照，页面改完即时生效。
 	serviceTokenMw := middleware.NewServiceTokenMiddleware(func() string {
 		return ctx.Config().ServiceAPI.Token
-	})
+	}, apitoken.NewLogic(ctx.DB).Validate)
 
 	// ============================================================
 	// 公开路由（无需认证）
@@ -632,6 +635,34 @@ func registerHandlers(server *rest.Server, ctx *svc.ServiceContext) {
 		Method:  http.MethodGet,
 		Path:    "/api/user-fields/sync/logs",
 		Handler: casdoorAuth.Handle(permissionMw.RequireAdmin()(userFieldHandler.ListSyncLogsHandler(ctx))),
+	})
+
+	// API 令牌（服务间调用；仅管理员）
+	//
+	// 与 FlyIAM 对齐：页面生成/吊销/批量删除，明文只在生成时返回一次。
+	// 生成后交给 upgrade_mgr 等平台，以 X-Service-Token 调用 /api/service/* 只读接口。
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/api/tokens",
+		Handler: casdoorAuth.Handle(permissionMw.RequireAdmin()(tokenHandler.ListTokensHandler(ctx))),
+	})
+	server.AddRoute(rest.Route{
+		Method: http.MethodPost,
+		Path:   "/api/tokens",
+		Handler: casdoorAuth.Handle(
+			auditMw.Handle(permissionMw.RequireAdmin()(tokenHandler.CreateTokenHandler(ctx)))),
+	})
+	server.AddRoute(rest.Route{
+		Method: http.MethodDelete,
+		Path:   "/api/tokens/:id",
+		Handler: casdoorAuth.Handle(
+			auditMw.Handle(permissionMw.RequireAdmin()(tokenHandler.RevokeTokenHandler(ctx)))),
+	})
+	server.AddRoute(rest.Route{
+		Method: http.MethodPost,
+		Path:   "/api/tokens/batch-delete",
+		Handler: casdoorAuth.Handle(
+			auditMw.Handle(permissionMw.RequireAdmin()(tokenHandler.BatchDeleteTokensHandler(ctx)))),
 	})
 
 	// 应用设置（页面可配置，DB 优先 / env 兜底）
