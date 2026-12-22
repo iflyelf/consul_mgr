@@ -69,7 +69,7 @@ vi config.yaml && docker compose up -d
 
 ### Kubernetes（Helm）
 
-见 [部署文档 - Kubernetes](docs/deployment/kubernetes.md)（`charts/consul_mgr`）。
+见 [部署文档 - Kubernetes](docs/deployment/kubernetes.md)（`charts/consul_mgr-chart`）。
 
 ### systemd
 
@@ -151,7 +151,7 @@ go run ./cmd/api -c etc/config.yaml
 cmd/api/            程序入口
 internal/           后端源码（handler/logic/middleware/pkg/svc/config/types）
 web/                Vue 3 前端（构建产物嵌入二进制）
-charts/consul_mgr/  Helm Chart（Helmfile 多环境）
+charts/consul_mgr-chart/  Helm Chart（Helmfile 多环境）
 deploy/             部署物料（systemd / docker / sql / config）
 docs/               文档（design / development / testing / deployment）
 ```

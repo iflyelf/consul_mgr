@@ -1,6 +1,6 @@
 # 部署文档 - Kubernetes
 
-本项目提供 Helmfile + 本地固定版本 Helm Chart（源码 `charts/consul_mgr/templates/consul_mgr`，打包 `charts/consul_mgr-1.0.0.tgz`），支持多环境部署。
+本项目提供 Helmfile + 本地固定版本 Helm Chart（源码 `charts/consul_mgr-chart/templates/consul_mgr`，打包 `charts/consul_mgr-1.0.0.tgz`），支持多环境部署。
 
 > 认证**复用外部 FlyIAM** 提供的 Casdoor，本 Chart **不部署 Casdoor**，也**不部署** PostgreSQL / Redis。
 
@@ -39,7 +39,7 @@ Chart 仅暴露 ClusterIP Service，不包含 Ingress；域名访问请在集群
 ## 3. 快速部署
 
 ```bash
-cd charts/consul_mgr
+cd charts/consul_mgr-chart
 
 # 必填环境变量
 export CONSUL_MGR_DB_HOST="postgres.default.svc.cluster.local"
@@ -85,7 +85,7 @@ helmfile -e prod sync
 ### 3.0 Chart 版本与生命周期
 
 ```bash
-cd charts/consul_mgr
+cd charts/consul_mgr-chart
 bash update-charts.sh                 # 重新打包 templates/consul_mgr -> charts/consul_mgr-<version>.tgz
 bash update-charts.sh --version 1.1.0 # 更新 Chart 版本并同步 values/_base.yaml.gotmpl
 helmfile -f helmfile.yaml.gotmpl sync # wait:false，不等待镜像拉取
@@ -291,7 +291,7 @@ egress:
 
 ## 6. 配置项（节选）
 
-`charts/consul_mgr/values/_base.yaml.gotmpl` 集中管理，全部支持环境变量覆盖：
+`charts/consul_mgr-chart/values/_base.yaml.gotmpl` 集中管理，全部支持环境变量覆盖：
 
 | 变量 | 说明 | 默认 |
 |------|------|------|

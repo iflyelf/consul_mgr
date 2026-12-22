@@ -98,7 +98,7 @@ internal/svc/       服务上下文与自动建表
 internal/config/    配置与环境变量覆盖
 internal/types/     请求响应结构
 web/                Vue 3 前端
-charts/consul_mgr/  Helm Chart（Helmfile 多环境）
+charts/consul_mgr-chart/  Helm Chart（Helmfile 多环境）
 deploy/             部署物料（systemd/docker/sql/config）
 docs/               文档（design/development/testing/deployment）
 ```

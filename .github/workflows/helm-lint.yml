@@ -49,13 +49,13 @@ jobs:
           helmfile --version
 
       - name: Lint Chart
-        working-directory: charts/consul_mgr
+        working-directory: charts/consul_mgr-chart
         run: |
           helm lint templates/consul_mgr
           helmfile -e default template >/dev/null
 
       - name: 渲染 Chart（各环境）
-        working-directory: charts/consul_mgr
+        working-directory: charts/consul_mgr-chart
         run: |
           for env in default dev staging prod; do
             echo "=== 渲染环境: ${env} ==="

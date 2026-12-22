@@ -32,7 +32,7 @@ Consul Manager 的 Helm Chart，采用 Helmfile 结构，支持多环境与全�
 ## 快速开始
 
 ```bash
-cd charts/consul_mgr
+cd charts/consul_mgr-chart
 
 export CONSUL_MGR_DB_HOST="postgres.default.svc.cluster.local"
 export CONSUL_MGR_DB_PORT="5432"
@@ -93,7 +93,7 @@ helmfile -f helmfile.yaml.gotmpl destroy
 ## 项目结构
 
 ```
-charts/consul_mgr/
+charts/consul_mgr-chart/
 ├── helmfile.yaml.gotmpl          # Helmfile 主配置（多环境、hooks、自动清理）
 ├── update-charts.sh              # 本地 Chart 打包/版本更新脚本
 ├── values/
@@ -383,7 +383,7 @@ Chart 默认创建 NetworkPolicy（`CONSUL_MGR_NETWORK_POLICY_ENABLED=true`）�
 
 ## 运维操作
 
-统一在 `charts/consul_mgr` 目录执行：
+统一在 `charts/consul_mgr-chart` 目录执行：
 
 ```bash
 # 安装部署
