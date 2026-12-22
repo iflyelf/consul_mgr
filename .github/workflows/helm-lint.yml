@@ -50,7 +50,9 @@ jobs:
 
       - name: Lint Chart
         working-directory: charts/consul_mgr
-        run: helmfile -e default lint
+        run: |
+          helm lint templates/consul_mgr
+          helmfile -e default template >/dev/null
 
       - name: 渲染 Chart（各环境）
         working-directory: charts/consul_mgr

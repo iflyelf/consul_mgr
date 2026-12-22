@@ -1,6 +1,6 @@
 # 部署文档 - Kubernetes
 
-本项目提供 Helm Chart（`charts/consul_mgr`），采用 Helmfile 多环境管理。
+本项目提供 Helmfile + 本地固定版本 Helm Chart（源码 `charts/consul_mgr/templates/consul_mgr`，打包 `charts/consul_mgr-1.0.0.tgz`），支持多环境部署。
 
 > 认证**复用外部 FlyIAM** 提供的 Casdoor，本 Chart **不部署 Casdoor**，也**不部署** PostgreSQL / Redis。
 
@@ -81,6 +81,23 @@ helmfile -e prod sync
 ```
 
 首次启动会自动建表，无需手工执行 SQL。
+
+### 3.0 Chart 版本与生命周期
+
+```bash
+cd charts/consul_mgr
+bash update-charts.sh                 # 重新打包 templates/consul_mgr -> charts/consul_mgr-<version>.tgz
+bash update-charts.sh --version 1.1.0 # 更新 Chart 版本并同步 values/_base.yaml.gotmpl
+helmfile -f helmfile.yaml.gotmpl sync # wait:false，不等待镜像拉取
+helmfile -f helmfile.yaml.gotmpl destroy
+```
+
+- `helmfile` 使用本地固定版本 `charts/consul_mgr-{{ .Values.chartVersion }}.tgz`；
+- `prepare` Hook 自动修正旧 Helm release 遗留资源的归属元数据；
+- `presync` Hook 自动等待 Terminating 命名空间删除完成；
+- `destroy` 的全局 cleanup Hook 强制清理 PVC/PV/VolumeAttachment/命名空间；
+- 所有 Pod/容器设置 `appArmorProfile.type: Unconfined`，保留 `seccompProfile: RuntimeDefault`；
+- Deployment 使用 `RollingUpdate`（`maxUnavailable: 0`、`maxSurge: 1`），并强制节点亲和性 + Pod 硬反亲和性。
 
 ### 3.1 节点亲和性
 
@@ -283,7 +300,8 @@ egress:
 | `CONSUL_MGR_IMAGE_REGISTRY` | 应用镜像仓库（华为云，国内可访问） | `swr.cn-east-3.myhuaweicloud.com` |
 | `CONSUL_MGR_IMAGE_REPOSITORY` | 应用镜像路径 | `iflyelf/consul-mgr` |
 | `CONSUL_MGR_IMAGE_TAG` | 应用镜像标签 | `latest` |
-| `CONSUL_MGR_IMAGE_PULL_POLICY` | 应用镜像拉取策略 | `Always` |
+| `CONSUL_MGR_CHART_VERSION` | 本地固定版本 Chart 版本 | `1.0.0` |
+| `CONSUL_MGR_IMAGE_PULL_POLICY` | 应用镜像拉取策略 | `IfNotPresent` |
 | `CONSUL_MGR_NODE_LABEL` / `CONSUL_MGR_NODE_LABEL_VALUE` | 硬性节点亲和性标签 | `consul_mgr` / `true` |
 | `CONSUL_MGR_DB_HOST` / `CONSUL_MGR_DB_PASSWORD` | 数据库 | - |
 | `CONSUL_MGR_DATABASE_URL` | 完整连接串（优先于分项） | - |
@@ -313,7 +331,8 @@ kubectl port-forward -n consul-mgr svc/consul-mgr 8080:8080
 ## 8. 验证
 
 ```bash
-helmfile -e default lint      # 语法检查
+helm lint templates/consul_mgr # 语法检查
+helmfile -e default template   # Helmfile 渲染检查
 helmfile -e default template  # 渲染清单
 helmfile -e default diff      # 查看变更
 helmfile -e default sync      # 部署

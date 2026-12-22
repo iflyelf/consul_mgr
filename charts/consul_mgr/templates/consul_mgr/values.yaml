@@ -1,0 +1,96 @@
+# Consul Manager Chart 默认值（仅用于 helm lint / 独立 helm 安装的最小默认配置）
+# 生产部署请通过 Helmfile 的 values/_base.yaml.gotmpl 与 values/consul_mgr.yaml.gotmpl 覆盖。
+nameOverride: ""
+fullnameOverride: consul-mgr
+replicaCount: 2
+image:
+  registry: swr.cn-east-3.myhuaweicloud.com
+  repository: iflyelf/consul_mgr
+  tag: latest
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+service:
+  type: ClusterIP
+  port: 8082
+  sessionAffinity: ClientIP
+resources: {}
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 80
+  targetMemoryUtilizationPercentage: 80
+nodeSelector: {}
+affinity: {}
+tolerations: []
+livenessProbe: {}
+readinessProbe: {}
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+podSecurityContext:
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+securityContext:
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+podAnnotations: {}
+podLabels: {}
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+env: []
+envFrom: []
+existingSecret: ""
+secret:
+  DB_PASSWORD: ""
+  REDIS_PASSWORD: ""
+  JWT_SECRET: ""
+  ADMIN_PASSWORD: ""
+  CASDOOR_CLIENT_ID: ""
+  CASDOOR_CLIENT_SECRET: ""
+casdoorEndpoint: http://casdoor:8000
+casdoorPublicEndpoint: http://casdoor:8000
+casdoorInCluster: false
+casdoorNamespace: flyiam
+casdoorOrganization: flyiam
+casdoorApplication: flyiam
+casdoorExternalService:
+  enabled: false
+  name: casdoor
+  namespace: flyiam
+  serviceName: casdoor
+  port: 8000
+networkPolicy:
+  enabled: false
+  allowAllIngress: true
+  ingressNamespaces: ""
+  allowAllEgress: false
+  dbCidrs: ""
+  consulCidrs: ""
+  dbPort: 5432
+  redisEnabled: false
+  redisPort: 6379
+  casdoor:
+    inCluster: false
+    namespace: flyiam
+    podLabelKey: app.kubernetes.io/name
+    podLabelValue: casdoor
+    port: 8000
+    externalPorts: "443,80"
+    externalCidrs: ""

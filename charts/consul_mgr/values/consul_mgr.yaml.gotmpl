@@ -117,6 +117,11 @@ serviceAccount:
 # Pod 安全上下文
 # ============================================
 podSecurityContext:
+  # 规避 Ubuntu kernel 7.0.0-42+ AppArmor 叠加 profile 拦截进程信号；seccomp 仍保持 RuntimeDefault
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
   runAsNonRoot: true
   runAsUser: 1000
   runAsGroup: 1000
@@ -124,6 +129,10 @@ podSecurityContext:
   fsGroupChangePolicy: "OnRootMismatch"
 
 securityContext:
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
   allowPrivilegeEscalation: false
   capabilities:
     drop:

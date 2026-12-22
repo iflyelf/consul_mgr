@@ -6,11 +6,14 @@ Consul Manager 的 Helm Chart，采用 Helmfile 结构，支持多环境与全�
 
 ## 特性
 
-- ✅ **无状态应用**：多副本 + Pod 反亲和性 + 可选 HPA
+- ✅ **无状态应用**：多副本 + 硬性节点亲和性 + Pod 硬反亲和性 + 可选 HPA
 - ✅ **零手工初始化**：业务表由程序启动时自动创建
-- ✅ **Helmfile 结构** + 多环境（default / dev / staging / prod）
+- ✅ **Helmfile + 本地固定版本 Chart**：源码位于 `templates/consul_mgr`，打包为 `charts/consul_mgr-<version>.tgz`，由 `values/_base.yaml.gotmpl` 的 `chartVersion` 固定版本
+- ✅ **SWR 镜像与滚动更新**：应用默认使用华为云 SWR 镜像，`imagePullPolicy: IfNotPresent`，`RollingUpdate`（`maxUnavailable: 0`、`maxSurge: 1`）
 - ✅ **全量环境变量覆盖**（`{{ env "VAR" | default "值" }}`）
 - ✅ **部署前置条件检查**（hooks）
+- ✅ **AppArmor 兼容**：所有 Pod/容器设置 `appArmorProfile.type: Unconfined`，保留 seccomp `RuntimeDefault`
+- ✅ **自动清理**：`helmfile destroy` 强制清理 PVC/PV/VolumeAttachment/命名空间；CronJob 场景统一 TTL 清理
 - ✅ **外置 PostgreSQL / Redis**（密码集中在 `values/_base.yaml.gotmpl` 或 `existingSecret`）
 - ✅ **认证对接 FlyIAM**：仅需 Casdoor 地址与从 FlyIAM 获取的应用凭据
 - ✅ **跨命名空间引用 Casdoor**：ExternalName Service 别名 + 跨命名空间 FQDN 两种方式
@@ -66,24 +69,51 @@ helmfile sync
 
 首次启动会自动建表，无需手工执行 SQL。
 
+## Chart 更新与生命周期
+
+```bash
+# 重新打包本地 Chart（默认使用 templates/consul_mgr/Chart.yaml 版本）
+bash update-charts.sh
+
+# 指定版本并同步更新 values/_base.yaml.gotmpl 中的 chartVersion
+bash update-charts.sh --version 1.1.0
+
+# 预览/部署（默认 wait:false，不等待镜像拉取和 Pod Ready）
+helmfile -f helmfile.yaml.gotmpl diff
+helmfile -f helmfile.yaml.gotmpl sync
+
+# 卸载并自动强制清理 PVC/PV/VolumeAttachment/命名空间
+helmfile -f helmfile.yaml.gotmpl destroy
+```
+
+> `helmfile sync` 使用本地固定版本 `charts/consul_mgr-<chartVersion>.tgz`，不会自动联网拉取 Chart。
+> `prepare` Hook 会自动修正旧 Helm release 遗留资源的归属元数据；`presync` 会自动等待 Terminating 命名空间删除完成；`destroy` cleanup Hook 会强制清理 PVC/PV/VolumeAttachment/命名空间。
+> 当前 Chart 不包含 CronJob 和数据库备份脚本；如果后续新增定时任务，请遵循统一规范：CronJob 设置 `ttlSecondsAfterFinished: 3600`，备份脚本使用 `EXIT trap` 确保失败时也清理过期备份。
+
 ## 项目结构
 
 ```
 charts/consul_mgr/
-├── Chart.yaml
-├── helmfile.yaml.gotmpl          # Helmfile 主配置（多环境）
+├── helmfile.yaml.gotmpl          # Helmfile 主配置（多环境、hooks、自动清理）
+├── update-charts.sh              # 本地 Chart 打包/版本更新脚本
 ├── values/
 │   ├── _base.yaml.gotmpl         # 公共默认值（唯一需要编辑的配置文件）
 │   └── consul_mgr.yaml.gotmpl    # Chart 值模板
-└── templates/
-    ├── deployment.yaml               # 应用
-    ├── service.yaml
-    ├── secret.yaml
-    ├── serviceaccount.yaml
-    ├── hpa.yaml
-    ├── networkpolicy.yaml            # 网络策略（DNS/Casdoor/DB/Redis）
-    ├── casdoor-external-service.yaml # 集群内 Casdoor 别名（ExternalName，可选）
-    └── NOTES.txt
+├── templates/
+│   └── consul_mgr/               # 本地 Chart 源码
+│       ├── Chart.yaml
+│       ├── values.yaml           # helm lint / 独立安装默认值
+│       └── templates/
+│           ├── deployment.yaml
+│           ├── service.yaml
+│           ├── secret.yaml
+│           ├── serviceaccount.yaml
+│           ├── hpa.yaml
+│           ├── networkpolicy.yaml
+│           ├── casdoor-external-service.yaml
+│           └── NOTES.txt
+└── charts/
+    └── consul_mgr-1.0.0.tgz      # 固定版本打包产物（helmfile 引用）
 ```
 
 ## 多环境
@@ -110,7 +140,8 @@ charts/consul_mgr/
 | `CONSUL_MGR_IMAGE_REGISTRY` | 应用镜像仓库（华为云，国内可访问） | `swr.cn-east-3.myhuaweicloud.com` |
 | `CONSUL_MGR_IMAGE_REPOSITORY` | 应用镜像路径 | `iflyelf/consul-mgr` |
 | `CONSUL_MGR_IMAGE_TAG` | 应用镜像标签 | `latest` |
-| `CONSUL_MGR_IMAGE_PULL_POLICY` | 应用镜像拉取策略 | `Always` |
+| `CONSUL_MGR_CHART_VERSION` | 本地打包 Chart 版本（对应 `charts/consul_mgr-<version>.tgz`） | `1.0.0` |
+| `CONSUL_MGR_IMAGE_PULL_POLICY` | 应用镜像拉取策略 | `IfNotPresent` |
 | `CONSUL_MGR_NODE_LABEL` / `CONSUL_MGR_NODE_LABEL_VALUE` | 硬性节点亲和性标签 | `consul_mgr` / `true` |
 | `CONSUL_MGR_DB_HOST` / `CONSUL_MGR_DB_PASSWORD` | 数据库 | - |
 | `CONSUL_MGR_REDIS_HOST` / `CONSUL_MGR_REDIS_PASSWORD` | 缓存 | - |
