@@ -9,6 +9,7 @@ assertNoLeakedSecrets: false
 # ============================================
 # 固定资源名称，保证 values 模板中可静态引用 Secret 名称
 fullnameOverride: consul-mgr
+# 副本数
 replicaCount: {{ .Values.replicas }}
 
 # ============================================
@@ -96,6 +97,7 @@ livenessProbe:
   timeoutSeconds: 5
   failureThreshold: 3
 
+# 就绪探针配置
 readinessProbe:
   httpGet:
     path: /health
@@ -146,6 +148,7 @@ securityContext:
 # ============================================
 podAnnotations: {}
 
+# Pod 附加标签
 podLabels:
   environment: {{ .Values.environment | quote }}
 

@@ -55,7 +55,9 @@ dbSslMode: '{{ env "CONSUL_MGR_DB_SSL_MODE" | default "disable" }}'
 databaseUrl: '{{ env "CONSUL_MGR_DATABASE_URL" | default "" }}'
 # 数据库连接池配置
 dbMaxOpenConns: {{ env "CONSUL_MGR_DB_MAX_OPEN_CONNS" | default "100" }}
+# 数据库最大空闲连接数（环境变量：CONSUL_MGR_DB_MAX_IDLE_CONNS）
 dbMaxIdleConns: {{ env "CONSUL_MGR_DB_MAX_IDLE_CONNS" | default "10" }}
+# 数据库连接最大存活时间（环境变量：CONSUL_MGR_DB_CONN_MAX_LIFETIME）
 dbConnMaxLifetime: {{ env "CONSUL_MGR_DB_CONN_MAX_LIFETIME" | default "3600" }}
 
 # ==================== Redis 配置（外置）====================
@@ -96,6 +98,7 @@ casdoorPublicEndpoint: '{{ env "CONSUL_MGR_CASDOOR_PUBLIC_ENDPOINT" | default "h
 casdoorInCluster: {{ env "CONSUL_MGR_CASDOOR_IN_CLUSTER" | default "false" }}
 # 应用凭据（从 FlyIAM 获取）
 casdoorClientId: '{{ env "CONSUL_MGR_CASDOOR_CLIENT_ID" | default "" }}'
+# casdoor Client 密钥 配置（环境变量：CONSUL_MGR_CASDOOR_CLIENT_SECRET）
 casdoorClientSecret: '{{ env "CONSUL_MGR_CASDOOR_CLIENT_SECRET" | default "" }}'
 # 应用证书名（Casdoor 内置证书）
 casdoorCertificate: '{{ env "CONSUL_MGR_CASDOOR_CERTIFICATE" | default "cert-built-in" }}'
@@ -110,6 +113,7 @@ casdoorDefaultPassword: '{{ env "CONSUL_MGR_CASDOOR_DEFAULT_PASSWORD" | default 
 # 用于：① 同步用户字段定义；② 自动获取 Casdoor 应用凭据（免手工填写 ClientID/Secret）。
 # 留空则不启用；两种能力均需与 FlyIAM 的 SERVICE_TOKEN 或页面 API 令牌一致。
 flyiamApiEndpoint: '{{ env "CONSUL_MGR_FLYIAM_API_ENDPOINT" | default "http://flyiam.iflytek.com" }}'
+# flyiam 服务 Token 配置（环境变量：CONSUL_MGR_FLYIAM_SERVICE_TOKEN）
 flyiamServiceToken: '{{ env "CONSUL_MGR_FLYIAM_SERVICE_TOKEN" | default "flyiam_2e0ae9ea92b6e2b50460e13704dac71fb8f50ebe9a1f8577" }}'
 
 # ==================== Casdoor 集群内引用（可选，casdoorInCluster=true 时使用）====================
@@ -117,9 +121,11 @@ flyiamServiceToken: '{{ env "CONSUL_MGR_FLYIAM_SERVICE_TOKEN" | default "flyiam_
 casdoorNamespace: '{{ env "CONSUL_MGR_CASDOOR_NAMESPACE" | default "flyiam" }}'
 # FlyIAM 中 Casdoor Service 的名称与端口（集群内方式；外置域名方式不使用）
 casdoorServiceName: '{{ env "CONSUL_MGR_CASDOOR_SERVICE_NAME" | default "casdoor" }}'
+# casdoor 服务 端口 配置（环境变量：CONSUL_MGR_CASDOOR_SERVICE_PORT）
 casdoorServicePort: {{ env "CONSUL_MGR_CASDOOR_SERVICE_PORT" | default "8000" }}
 # Casdoor Pod 标签（casdoorInCluster=true 时用于 NetworkPolicy 精确放行；与 FlyIAM Chart 的 selector 一致）
 casdoorPodLabelKey: '{{ env "CONSUL_MGR_CASDOOR_POD_LABEL_KEY" | default "app.kubernetes.io/component" }}'
+# casdoor Pod 标签 值 配置（环境变量：CONSUL_MGR_CASDOOR_POD_LABEL_VALUE）
 casdoorPodLabelValue: '{{ env "CONSUL_MGR_CASDOOR_POD_LABEL_VALUE" | default "casdoor" }}'
 # 是否在本命名空间创建 ExternalName Service（把集群内 Casdoor 映射为别名，便于使用短名）
 #   默认关闭（默认外置域名方式，无需集群内别名）
@@ -154,19 +160,27 @@ networkPolicyAllowAllEgress: {{ env "CONSUL_MGR_NETWORK_POLICY_ALLOW_ALL_EGRESS"
 # ==================== 节点调度配置 ====================
 # 节点标签（用于硬性节点亲和性，必须调度到带该标签的 Linux 节点）
 nodeLabel: '{{ env "CONSUL_MGR_NODE_LABEL" | default "consul_mgr" }}'
+# 硬性节点亲和标签值（环境变量：CONSUL_MGR_NODE_LABEL_VALUE）
 nodeLabelValue: '{{ env "CONSUL_MGR_NODE_LABEL_VALUE" | default "true" }}'
 
 # ==================== 资源限制配置 ====================
 resourcesRequestsCpu: '{{ env "CONSUL_MGR_RES_REQ_CPU" | default "100m" }}'
+# 资源内存 requests（环境变量：CONSUL_MGR_RES_REQ_MEM）
 resourcesRequestsMemory: '{{ env "CONSUL_MGR_RES_REQ_MEM" | default "128Mi" }}'
+# 资源 CPU limits（环境变量：CONSUL_MGR_RES_LIM_CPU）
 resourcesLimitsCpu: '{{ env "CONSUL_MGR_RES_LIM_CPU" | default "1" }}'
+# 资源内存 limits（环境变量：CONSUL_MGR_RES_LIM_MEM）
 resourcesLimitsMemory: '{{ env "CONSUL_MGR_RES_LIM_MEM" | default "512Mi" }}'
 
 # ==================== HPA 自动扩缩容配置 ====================
 hpaEnabled: {{ env "CONSUL_MGR_HPA_ENABLED" | default "false" }}
+# hpa 最小 副本数 配置（环境变量：CONSUL_MGR_HPA_MIN_REPLICAS）
 hpaMinReplicas: {{ env "CONSUL_MGR_HPA_MIN_REPLICAS" | default "2" }}
+# hpa 最大 副本数 配置（环境变量：CONSUL_MGR_HPA_MAX_REPLICAS）
 hpaMaxReplicas: {{ env "CONSUL_MGR_HPA_MAX_REPLICAS" | default "10" }}
+# hpa 目标 CPU Utilization 配置（环境变量：CONSUL_MGR_HPA_TARGET_CPU）
 hpaTargetCpuUtilization: {{ env "CONSUL_MGR_HPA_TARGET_CPU" | default "80" }}
+# hpa 目标 内存 Utilization 配置（环境变量：CONSUL_MGR_HPA_TARGET_MEMORY）
 hpaTargetMemoryUtilization: {{ env "CONSUL_MGR_HPA_TARGET_MEMORY" | default "80" }}
 
 # ==================== 引用已存在的 Secret ====================
