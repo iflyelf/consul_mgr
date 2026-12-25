@@ -54,7 +54,7 @@ func (l *ListServicesLogic) ListServices(groupID int64, keyword string) ([]types
 		}
 
 		// 查询所有服务
-		services, _, err := client.Catalog().Services(nil)
+		services, _, err := client.Catalog().Services(&api.QueryOptions{RequireConsistent: true})
 		if err != nil {
 			return nil, fmt.Errorf("查询服务列表失败: %w", consul.FriendlyError(addr, err))
 		}
@@ -150,7 +150,7 @@ func (l *DeleteServiceLogic) DeleteService(groupID int64, serviceName string) er
 	client := mc.GetAPIClient()
 
 	// 获取服务的所有实例
-	entries, _, err := client.Health().Service(serviceName, "", false, nil)
+	entries, _, err := client.Health().Service(serviceName, "", false, &api.QueryOptions{RequireConsistent: true})
 	if err != nil {
 		return fmt.Errorf("查询服务实例失败: %w", err)
 	}
@@ -211,7 +211,7 @@ func (l *BatchDeleteServicesLogic) BatchDeleteServices(groupID int64, serviceNam
 		err     error
 	}
 	perSvc := parallel.Map(serviceNames, concurrency, func(name string) svcEntries {
-		entries, _, e := client.Health().Service(name, "", false, nil)
+		entries, _, e := client.Health().Service(name, "", false, &api.QueryOptions{RequireConsistent: true})
 		if e != nil {
 			return svcEntries{name: name, err: e}
 		}

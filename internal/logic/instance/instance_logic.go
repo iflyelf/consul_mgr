@@ -74,7 +74,7 @@ func ListInstancesCached(ctx context.Context, svcCtx *svc.ServiceContext, client
 		return cached
 	}
 
-	entries, _, err := client.Health().Service(serviceName, "", false, nil)
+	entries, _, err := client.Health().Service(serviceName, "", false, &api.QueryOptions{RequireConsistent: true})
 	if err != nil {
 		logx.Errorf("[instances] 查询服务 %s 实例失败，已跳过: %v", serviceName, err)
 		return nil
@@ -123,7 +123,7 @@ func (l *ListInstancesLogic) ListInstances(groupID int64, serviceName, status st
 	// 确定要查询的服务列表：指定服务则只查该服务，否则查全部
 	serviceNames := []string{serviceName}
 	if serviceName == "" {
-		catalogServices, _, cerr := client.Catalog().Services(nil)
+		catalogServices, _, cerr := client.Catalog().Services(&api.QueryOptions{RequireConsistent: true})
 		if cerr != nil {
 			return nil, fmt.Errorf("查询服务列表失败: %w", consul.FriendlyError(addr, cerr))
 		}
@@ -489,7 +489,7 @@ func (l *ExportInstancesLogic) ExportInstances(groupID int64, serviceName, forma
 	// 与列表一致：未指定服务时导出全部服务实例
 	serviceNames := []string{serviceName}
 	if serviceName == "" {
-		catalogServices, _, cerr := client.Catalog().Services(nil)
+		catalogServices, _, cerr := client.Catalog().Services(&api.QueryOptions{RequireConsistent: true})
 		if cerr != nil {
 			return nil, fmt.Errorf("查询服务列表失败: %w", cerr)
 		}

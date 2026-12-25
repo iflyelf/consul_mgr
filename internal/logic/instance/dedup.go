@@ -80,7 +80,7 @@ func dedupClusterRegistrations(client *consul.Client, targets []types.RegisterIn
 	// 第一步：并行查询各服务的集群条目，汇总待清理的远端重复项
 	type found struct{ node, addr, id string }
 	perSvc := parallel.Map(nameList, parallel.DefaultConcurrency, func(name string) []found {
-		entries, _, err := apiClient.Catalog().Service(name, "", nil)
+		entries, _, err := apiClient.Catalog().Service(name, "", &api.QueryOptions{RequireConsistent: true})
 		if err != nil {
 			// 查询失败不阻断注册，仅记录
 			logx.Errorf("[dedup] 查询集群服务失败 service=%s: %v", name, err)

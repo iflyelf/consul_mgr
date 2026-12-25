@@ -125,7 +125,7 @@ func (c *Client) TestConnection() error {
 
 // GetServices 获取所有服务列表
 func (c *Client) GetServices() (map[string][]string, error) {
-	services, _, err := c.client.Catalog().Services(nil)
+	services, _, err := c.client.Catalog().Services(&api.QueryOptions{RequireConsistent: true})
 	if err != nil {
 		return nil, fmt.Errorf("获取服务列表失败: %w", err)
 	}
@@ -134,7 +134,7 @@ func (c *Client) GetServices() (map[string][]string, error) {
 
 // GetServiceInstances 获取服务的所有实例
 func (c *Client) GetServiceInstances(serviceName string) ([]*api.CatalogService, error) {
-	services, _, err := c.client.Catalog().Service(serviceName, "", nil)
+	services, _, err := c.client.Catalog().Service(serviceName, "", &api.QueryOptions{RequireConsistent: true})
 	if err != nil {
 		return nil, fmt.Errorf("获取服务实例失败: %w", err)
 	}
@@ -143,7 +143,7 @@ func (c *Client) GetServiceInstances(serviceName string) ([]*api.CatalogService,
 
 // GetServiceHealth 获取服务健康状态
 func (c *Client) GetServiceHealth(serviceName string) ([]*api.ServiceEntry, error) {
-	entries, _, err := c.client.Health().Service(serviceName, "", false, nil)
+	entries, _, err := c.client.Health().Service(serviceName, "", false, &api.QueryOptions{RequireConsistent: true})
 	if err != nil {
 		return nil, fmt.Errorf("获取服务健康状态失败: %w", err)
 	}
@@ -167,7 +167,7 @@ type CatalogServiceIndex map[string][]*api.CatalogService
 // 说明：Consul 没有按 ServiceID 直接查询 Catalog 的接口，批量删除时先构建一次索引，
 // 避免每个实例都全量扫描所有服务。
 func BuildCatalogServiceIndex(client *api.Client) (CatalogServiceIndex, error) {
-	services, _, err := client.Catalog().Services(nil)
+	services, _, err := client.Catalog().Services(&api.QueryOptions{RequireConsistent: true})
 	if err != nil {
 		return nil, fmt.Errorf("查询服务列表失败: %w", err)
 	}
@@ -183,7 +183,7 @@ func BuildCatalogServiceIndex(client *api.Client) (CatalogServiceIndex, error) {
 		err     error
 	}
 	results := parallel.Map(names, parallel.DefaultConcurrency, func(name string) result {
-		entries, _, eerr := client.Catalog().Service(name, "", nil)
+		entries, _, eerr := client.Catalog().Service(name, "", &api.QueryOptions{RequireConsistent: true})
 		return result{name: name, entries: entries, err: eerr}
 	})
 
@@ -205,7 +205,7 @@ func BuildCatalogServiceIndex(client *api.Client) (CatalogServiceIndex, error) {
 // findCatalogEntries 查找指定 ServiceID 的 Catalog 条目
 func findCatalogEntries(client *api.Client, serviceID string) ([]*api.CatalogService, error) {
 	// 先按服务名直查（ServiceID 与 ServiceName 相同时可省去全量扫描）
-	if entries, _, err := client.Catalog().Service(serviceID, "", nil); err == nil {
+	if entries, _, err := client.Catalog().Service(serviceID, "", &api.QueryOptions{RequireConsistent: true}); err == nil {
 		var hits []*api.CatalogService
 		for _, e := range entries {
 			if e.ServiceID == serviceID {
