@@ -57,7 +57,12 @@ func dedupClusterRegistrations(client *consul.Client, targets []types.RegisterIn
 	}
 
 	apiClient := client.GetAPIClient()
-	localNode := localNodeName(apiClient)
+	// 固定写入节点（按节点名稳定选择；失败时回退当前 Agent 节点）
+	localNode, _, terr := client.TargetNode()
+	if terr != nil {
+		logx.Errorf("[dedup] 获取固定写入节点失败，回退本地 Agent: %v", terr)
+		localNode = localNodeName(apiClient)
+	}
 
 	wanted := make(map[string]bool) // 目标 ServiceID
 	names := make(map[string]bool)  // 涉及的服务名

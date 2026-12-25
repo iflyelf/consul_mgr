@@ -262,14 +262,13 @@ func (l *RegisterInstanceLogic) RegisterInstance(groupID int64, req *types.Regis
 	if err != nil {
 		return err
 	}
-	client := mc.GetAPIClient()
 
-	// 集群去重：清理其他节点上的同名实例，避免一个实例被多个节点注册
+	// 固定写入节点 + 清理其他节点上的同名重复实例
 	dedupSingle(mc, req)
 
 	registration := buildRegistration(req)
 
-	if err := client.Agent().ServiceRegister(registration); err != nil {
+	if err := mc.RegisterServiceFixed(registration); err != nil {
 		return fmt.Errorf("注册实例失败: %w", err)
 	}
 
@@ -296,28 +295,38 @@ func (l *UpdateInstanceLogic) UpdateInstance(groupID int64, instanceID string, r
 		return err
 	}
 
+	// 固定写入节点：所有写入都落到同一节点，并清理其他节点上的旧副本
+	targetNode, targetAddr, err := mc.TargetNode()
+	if err != nil {
+		return fmt.Errorf("获取固定写入节点失败: %w", err)
+	}
+
 	// 先获取现有实例信息（instanceID 必须是服务 ID，不能是服务名）。
-	// 优先从 Catalog 定位归属节点，再直连该节点 Agent 更新，
-	// 避免 VIP 落到非归属节点时 Agent API 404 或注册出重复副本导致更新不生效。
+	// 优先从 Catalog 定位；若已有固定节点副本则以其为准，否则取第一条。
 	serviceID := instanceID
 	serviceName := ""
 	var tags []string
 	var meta map[string]string
 	address := ""
 	port := 0
-	nodeAddress := ""
+	entries, ferr := mc.FindCatalogEntries(instanceID)
 
-	if entries, ferr := mc.FindCatalogEntries(instanceID); ferr == nil && len(entries) > 0 {
+	if ferr == nil && len(entries) > 0 {
 		e := entries[0]
+		for _, entry := range entries {
+			if entry != nil && entry.Node == targetNode {
+				e = entry
+				break
+			}
+		}
 		serviceID = e.ServiceID
 		serviceName = e.ServiceName
 		tags = e.ServiceTags
 		meta = e.ServiceMeta
 		address = e.ServiceAddress
 		port = e.ServicePort
-		nodeAddress = e.Address
 	} else {
-		svc, _, aerr := mc.GetAPIClient().Agent().Service(instanceID, nil)
+		svc, aerr := mc.AgentServiceOnNode(targetAddr, instanceID)
 		if aerr != nil {
 			return fmt.Errorf("获取实例失败: %w", aerr)
 		}
@@ -371,12 +380,18 @@ func (l *UpdateInstanceLogic) UpdateInstance(groupID int64, instanceID string, r
 		registration.Check = reg.Check
 	}
 
-	if nodeAddress != "" {
-		if err := mc.RegisterServiceOnNode(nodeAddress, registration); err != nil {
-			return fmt.Errorf("更新实例失败: %w", err)
-		}
-	} else if err := mc.GetAPIClient().Agent().ServiceRegister(registration); err != nil {
+	if err := mc.RegisterServiceOnNode(targetAddr, registration); err != nil {
 		return fmt.Errorf("更新实例失败: %w", err)
+	}
+
+	// 清理其他节点上的旧副本（保留固定节点）
+	for _, e := range entries {
+		if e == nil || e.ServiceID != serviceID || e.Node == targetNode {
+			continue
+		}
+		if derr := mc.DeregisterInstance(e.Node, e.Address, serviceID); derr != nil {
+			logx.Errorf("[update] 清理非固定节点旧副本失败 %s@%s: %v", serviceID, e.Node, derr)
+		}
 	}
 
 	invalidateInstanceCache(l.ctx, l.svcCtx, groupID)
@@ -619,7 +634,10 @@ func (l *ImportInstancesLogic) ImportInstances(groupID int64, format string, dat
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	client := mc.GetAPIClient()
+	_, targetAddr, err := mc.TargetNode()
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("获取固定写入节点失败: %w", err)
+	}
 
 	var instances []types.RegisterInstanceRequest
 
@@ -650,9 +668,9 @@ func (l *ImportInstancesLogic) ImportInstances(groupID int64, format string, dat
 		return 0, 0, 0, errors.New("没有可导入的实例")
 	}
 
-	// 查询现有实例 ID 集合（用于判断是否存在）
+	// 查询固定写入节点上现有实例 ID 集合（用于判断是否存在）
 	existing := map[string]bool{}
-	if all, aerr := client.Agent().Services(); aerr == nil {
+	if all, aerr := mc.AgentServicesOnNode(targetAddr); aerr == nil {
 		for id := range all {
 			existing[id] = true
 		}
@@ -661,8 +679,8 @@ func (l *ImportInstancesLogic) ImportInstances(groupID int64, format string, dat
 	// 集群去重：清理其他节点上的同名实例
 	_, _ = dedupClusterRegistrations(mc, instances)
 
-	// 并行注册（内存去重 + 并发写入）
-	success, skipped, failed, errs := registerInstancesParallel(client, l.svcCtx, instances, existing, overwrite)
+	// 并行注册到固定节点（内存去重 + 并发写入）
+	success, skipped, failed, errs := registerInstancesParallel(mc, targetAddr, l.svcCtx, instances, existing, overwrite)
 
 	invalidateInstanceCache(l.ctx, l.svcCtx, groupID)
 
@@ -687,7 +705,8 @@ func (l *ImportInstancesLogic) ImportInstances(groupID int64, format string, dat
 //	failed  - 失败数
 //	errs    - 失败详情（已排序）
 func registerInstancesParallel(
-	client *api.Client,
+	mc *consul.Client,
+	nodeAddress string,
 	svcCtx *svc.ServiceContext,
 	items []types.RegisterInstanceRequest,
 	existing map[string]bool,
@@ -725,7 +744,7 @@ func registerInstancesParallel(
 		errs    []string
 	)
 	_ = parallel.ForEach(toRegister, concurrency, func(_ int, p pending) error {
-		if err := client.Agent().ServiceRegister(p.reg); err != nil {
+		if err := mc.RegisterServiceOnNode(nodeAddress, p.reg); err != nil {
 			atomic.AddInt64(&failed, 1)
 			mu.Lock()
 			errs = append(errs, fmt.Sprintf("%s: %v", p.id, err))
@@ -1011,7 +1030,10 @@ func (l *BatchRegisterInstancesLogic) BatchRegisterInstances(req *types.BatchReg
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
-	client := mc.GetAPIClient()
+	_, targetAddr, err := mc.TargetNode()
+	if err != nil {
+		return 0, 0, 0, nil, fmt.Errorf("获取固定写入节点失败: %w", err)
+	}
 
 	// 构建目标实例集合
 	targets, err := buildBatchTargets(req)
@@ -1027,16 +1049,16 @@ func (l *BatchRegisterInstancesLogic) BatchRegisterInstances(req *types.BatchReg
 	// 集群去重：清理其他节点上的同名实例
 	_, _ = dedupClusterRegistrations(mc, targets)
 
-	// 本地已存在实例集合（用于跳过/覆盖判断）
+	// 固定写入节点已存在实例集合（用于跳过/覆盖判断）
 	existing := map[string]bool{}
-	if all, aerr := client.Agent().Services(); aerr == nil {
+	if all, aerr := mc.AgentServicesOnNode(targetAddr); aerr == nil {
 		for id := range all {
 			existing[id] = true
 		}
 	}
 
-	// 并行注册（内存去重 + 并发写入）
-	success, skipped, failed, errs := registerInstancesParallel(client, l.svcCtx, targets, existing, req.Overwrite)
+	// 并行注册到固定节点（内存去重 + 并发写入）
+	success, skipped, failed, errs := registerInstancesParallel(mc, targetAddr, l.svcCtx, targets, existing, req.Overwrite)
 
 	invalidateInstanceCache(l.ctx, l.svcCtx, req.GroupID)
 

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -240,6 +241,108 @@ func (c *Client) RegisterServiceOnNode(nodeAddress string, registration *api.Age
 		return fmt.Errorf("注册服务失败: %w", err)
 	}
 	return nil
+}
+
+// pickTargetNode 从集群节点中选出固定写入节点：
+// 优先匹配 baseAddress 指向的节点地址（直连单节点场景），否则按节点名排序取第一个。
+func pickTargetNode(nodes []*api.Node, baseAddress string) (string, string) {
+	baseHost := ""
+	if _, hostPort := splitConsulAddress(baseAddress); hostPort != "" {
+		if h, _, err := net.SplitHostPort(hostPort); err == nil {
+			baseHost = strings.Trim(h, "[]")
+		}
+	}
+	valid := make([]*api.Node, 0, len(nodes))
+	for _, n := range nodes {
+		if n == nil || strings.TrimSpace(n.Node) == "" || strings.TrimSpace(n.Address) == "" {
+			continue
+		}
+		valid = append(valid, n)
+	}
+	if len(valid) == 0 {
+		return "", ""
+	}
+	if baseHost != "" {
+		for _, n := range valid {
+			if strings.EqualFold(strings.TrimSpace(n.Address), baseHost) {
+				return n.Node, n.Address
+			}
+		}
+	}
+	sort.Slice(valid, func(i, j int) bool { return valid[i].Node < valid[j].Node })
+	return valid[0].Node, valid[0].Address
+}
+
+// TargetNode 返回集群固定写入节点（按节点名稳定选择，避免 VIP 随机落到不同节点产生重复副本）。
+func (c *Client) TargetNode() (nodeName, nodeAddress string, err error) {
+	nodes, _, nerr := c.client.Catalog().Nodes(&api.QueryOptions{RequireConsistent: true})
+	if nerr == nil {
+		if name, addr := pickTargetNode(nodes, c.address); name != "" {
+			return name, addr, nil
+		}
+	}
+	// 兜底：从当前连接 Agent 获取节点名与 LAN 地址
+	self, serr := c.client.Agent().Self()
+	if serr == nil && self != nil {
+		if cfg := self["Config"]; cfg != nil {
+			if v, ok := cfg["NodeName"].(string); ok && strings.TrimSpace(v) != "" {
+				addr := ""
+				if a, ok := cfg["AdvertiseAddrLAN"].(string); ok {
+					addr = strings.TrimSpace(a)
+				}
+				if addr == "" {
+					if a, ok := cfg["BindAddr"].(string); ok {
+						addr = strings.TrimSpace(a)
+					}
+				}
+				if addr != "" && addr != "0.0.0.0" {
+					return strings.TrimSpace(v), addr, nil
+				}
+			}
+		}
+	}
+	if nerr != nil {
+		return "", "", fmt.Errorf("获取集群节点列表失败: %w", nerr)
+	}
+	if serr != nil {
+		return "", "", fmt.Errorf("获取固定写入节点失败: %w", serr)
+	}
+	return "", "", fmt.Errorf("集群中没有可用的 Consul 节点")
+}
+
+// RegisterServiceFixed 在固定写入节点上注册/更新服务
+func (c *Client) RegisterServiceFixed(registration *api.AgentServiceRegistration) error {
+	_, nodeAddress, err := c.TargetNode()
+	if err != nil {
+		return err
+	}
+	return c.RegisterServiceOnNode(nodeAddress, registration)
+}
+
+// AgentServicesOnNode 获取指定节点 Agent 上的服务列表
+func (c *Client) AgentServicesOnNode(nodeAddress string) (map[string]*api.AgentService, error) {
+	agentClient, err := c.agentClientForNode(nodeAddress)
+	if err != nil {
+		return nil, err
+	}
+	services, err := agentClient.Agent().Services()
+	if err != nil {
+		return nil, fmt.Errorf("查询节点 %s Agent 服务列表失败: %w", nodeAddress, err)
+	}
+	return services, nil
+}
+
+// AgentServiceOnNode 获取指定节点 Agent 上的单个服务
+func (c *Client) AgentServiceOnNode(nodeAddress, serviceID string) (*api.AgentService, error) {
+	agentClient, err := c.agentClientForNode(nodeAddress)
+	if err != nil {
+		return nil, err
+	}
+	svc, _, err := agentClient.Agent().Service(serviceID, nil)
+	if err != nil {
+		return nil, err
+	}
+	return svc, nil
 }
 
 // DeregisterService 注销服务实例（直达归属节点 Agent，彻底注销）
