@@ -51,12 +51,13 @@ func localNodeName(client *api.Client) string {
 //
 //	[]string - 被清理的远端重复项（格式 serviceID@node）
 //	error    - 查询/注销失败
-func dedupClusterRegistrations(client *api.Client, targets []types.RegisterInstanceRequest) ([]string, error) {
+func dedupClusterRegistrations(client *consul.Client, targets []types.RegisterInstanceRequest) ([]string, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
 
-	localNode := localNodeName(client)
+	apiClient := client.GetAPIClient()
+	localNode := localNodeName(apiClient)
 
 	wanted := make(map[string]bool) // 目标 ServiceID
 	names := make(map[string]bool)  // 涉及的服务名
@@ -77,9 +78,9 @@ func dedupClusterRegistrations(client *api.Client, targets []types.RegisterInsta
 	}
 
 	// 第一步：并行查询各服务的集群条目，汇总待清理的远端重复项
-	type found struct{ node, id string }
+	type found struct{ node, addr, id string }
 	perSvc := parallel.Map(nameList, parallel.DefaultConcurrency, func(name string) []found {
-		entries, _, err := client.Catalog().Service(name, "", nil)
+		entries, _, err := apiClient.Catalog().Service(name, "", nil)
 		if err != nil {
 			// 查询失败不阻断注册，仅记录
 			logx.Errorf("[dedup] 查询集群服务失败 service=%s: %v", name, err)
@@ -94,7 +95,7 @@ func dedupClusterRegistrations(client *api.Client, targets []types.RegisterInsta
 			if localNode != "" && e.Node == localNode {
 				continue
 			}
-			local = append(local, found{e.Node, e.ServiceID})
+			local = append(local, found{e.Node, e.Address, e.ServiceID})
 		}
 		return local
 	})
@@ -108,7 +109,7 @@ func dedupClusterRegistrations(client *api.Client, targets []types.RegisterInsta
 	var mu sync.Mutex
 	var removed []string
 	_ = parallel.ForEach(dups, parallel.DefaultConcurrency, func(_ int, f found) error {
-		if derr := consul.DeregisterRemote(client, f.node, f.id); derr != nil {
+		if derr := client.DeregisterInstance(f.node, f.addr, f.id); derr != nil {
 			logx.Errorf("[dedup] 清理远端重复失败 %s@%s: %v", f.id, f.node, derr)
 			return nil
 		}
@@ -125,6 +126,6 @@ func dedupClusterRegistrations(client *api.Client, targets []types.RegisterInsta
 }
 
 // dedupSingle 单实例注册去重（便捷封装）
-func dedupSingle(client *api.Client, req *types.RegisterInstanceRequest) {
+func dedupSingle(client *consul.Client, req *types.RegisterInstanceRequest) {
 	_, _ = dedupClusterRegistrations(client, []types.RegisterInstanceRequest{*req})
 }

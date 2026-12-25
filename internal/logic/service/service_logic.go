@@ -143,10 +143,11 @@ func NewDeleteServiceLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Del
 }
 
 func (l *DeleteServiceLogic) DeleteService(groupID int64, serviceName string) error {
-	client, err := getConsulClient(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return err
 	}
+	client := mc.GetAPIClient()
 
 	// 获取服务的所有实例
 	entries, _, err := client.Health().Service(serviceName, "", false, nil)
@@ -154,13 +155,18 @@ func (l *DeleteServiceLogic) DeleteService(groupID int64, serviceName string) er
 		return fmt.Errorf("查询服务实例失败: %w", err)
 	}
 
-	// 并行删除所有实例（支持集群跨节点注销）
-	ids := make([]string, 0, len(entries))
+	// 并行删除所有实例（直达归属节点 Agent，避免 Catalog 删除后被 anti-entropy 恢复）
+	type target struct{ node, addr, id string }
+	targets := make([]target, 0, len(entries))
 	for _, entry := range entries {
-		ids = append(ids, entry.Service.ID)
+		node, addr := "", ""
+		if entry.Node != nil {
+			node, addr = entry.Node.Node, entry.Node.Address
+		}
+		targets = append(targets, target{node: node, addr: addr, id: entry.Service.ID})
 	}
-	if errs := parallel.ForEach(ids, l.svcCtx.ConsulConcurrency(), func(_ int, id string) error {
-		return consul.DeregisterService(client, id)
+	if errs := parallel.ForEach(targets, l.svcCtx.ConsulConcurrency(), func(_ int, t target) error {
+		return mc.DeregisterInstance(t.node, t.addr, t.id)
 	}); len(errs) > 0 {
 		invalidateServiceCache(l.ctx, l.svcCtx, groupID)
 		return fmt.Errorf("删除服务 %s 时 %d 个实例失败: %v", serviceName, len(errs), errs)
@@ -184,10 +190,11 @@ func NewBatchDeleteServicesLogic(ctx context.Context, svcCtx *svc.ServiceContext
 }
 
 func (l *BatchDeleteServicesLogic) BatchDeleteServices(groupID int64, serviceNames []string) error {
-	client, err := getConsulClient(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return err
 	}
+	client := mc.GetAPIClient()
 
 	if len(serviceNames) == 0 {
 		return errors.New("未选择任何服务")
@@ -195,40 +202,43 @@ func (l *BatchDeleteServicesLogic) BatchDeleteServices(groupID int64, serviceNam
 
 	concurrency := l.svcCtx.ConsulConcurrency()
 
-	// 第一步：并行收集各服务下的实例 ID（每个服务一次查询）
+	type target struct{ service, node, addr, id string }
+
+	// 第一步：并行收集各服务下的实例及归属节点（每个服务一次查询）
 	type svcEntries struct {
-		name string
-		ids  []string
-		err  error
+		name    string
+		targets []target
+		err     error
 	}
 	perSvc := parallel.Map(serviceNames, concurrency, func(name string) svcEntries {
 		entries, _, e := client.Health().Service(name, "", false, nil)
 		if e != nil {
 			return svcEntries{name: name, err: e}
 		}
-		ids := make([]string, 0, len(entries))
+		items := make([]target, 0, len(entries))
 		for _, entry := range entries {
-			ids = append(ids, entry.Service.ID)
+			node, addr := "", ""
+			if entry.Node != nil {
+				node, addr = entry.Node.Node, entry.Node.Address
+			}
+			items = append(items, target{service: name, node: node, addr: addr, id: entry.Service.ID})
 		}
-		return svcEntries{name: name, ids: ids}
+		return svcEntries{name: name, targets: items}
 	})
 
 	// 第二步：汇总所有实例，统一并行注销（单一并发池，避免嵌套并发导致 goroutine 爆炸）
 	var errs []string
-	type target struct{ service, id string }
 	var targets []target
 	for _, s := range perSvc {
 		if s.err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", s.name, s.err))
 			continue
 		}
-		for _, id := range s.ids {
-			targets = append(targets, target{s.name, id})
-		}
+		targets = append(targets, s.targets...)
 	}
 
 	if derrs := parallel.ForEach(targets, concurrency, func(_ int, t target) error {
-		return consul.DeregisterService(client, t.id)
+		return mc.DeregisterInstance(t.node, t.addr, t.id)
 	}); len(derrs) > 0 {
 		for i, de := range derrs {
 			errs = append(errs, fmt.Sprintf("%s/%s: %v", targets[i].service, targets[i].id, de))

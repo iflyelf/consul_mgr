@@ -203,11 +203,29 @@ func (l *ListInstancesLogic) GetServiceNames(groupID int64, datacenter string) (
 
 // GetInstance 获取单个实例详情
 func (l *ListInstancesLogic) GetInstance(groupID int64, instanceID string) (*types.ConsulInstanceInfo, error) {
-	client, err := getConsulClient(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
 
+	// 优先从 Catalog 定位：服务可能注册在集群任意节点，
+	// 直接调用 VIP 的本地 Agent API 可能落到非归属节点而返回 404。
+	if entries, ferr := mc.FindCatalogEntries(instanceID); ferr == nil && len(entries) > 0 {
+		e := entries[0]
+		return &types.ConsulInstanceInfo{
+			ID:          e.ServiceID,
+			Service:     e.ServiceName,
+			Tags:        e.ServiceTags,
+			Meta:        e.ServiceMeta,
+			Address:     e.ServiceAddress,
+			Port:        e.ServicePort,
+			Node:        e.Node,
+			NodeAddress: e.Address,
+			Datacenter:  e.Datacenter,
+		}, nil
+	}
+
+	client := mc.GetAPIClient()
 	svc, _, err := client.Agent().Service(instanceID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("获取实例失败: %w", err)
@@ -240,13 +258,14 @@ func NewRegisterInstanceLogic(ctx context.Context, svcCtx *svc.ServiceContext) *
 }
 
 func (l *RegisterInstanceLogic) RegisterInstance(groupID int64, req *types.RegisterInstanceRequest) error {
-	client, err := getConsulClient(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return err
 	}
+	client := mc.GetAPIClient()
 
 	// 集群去重：清理其他节点上的同名实例，避免一个实例被多个节点注册
-	dedupSingle(client, req)
+	dedupSingle(mc, req)
 
 	registration := buildRegistration(req)
 
@@ -272,41 +291,68 @@ func NewUpdateInstanceLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Up
 }
 
 func (l *UpdateInstanceLogic) UpdateInstance(groupID int64, instanceID string, req *types.UpdateInstanceRequest) error {
-	client, err := getConsulClient(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return err
 	}
 
-	// 先获取现有实例信息（instanceID 必须是服务 ID，不能是服务名）
-	service, _, err := client.Agent().Service(instanceID, nil)
-	if err != nil {
-		return fmt.Errorf("获取实例失败: %w", err)
-	}
-	if service == nil {
-		return fmt.Errorf("实例不存在: %s", instanceID)
+	// 先获取现有实例信息（instanceID 必须是服务 ID，不能是服务名）。
+	// 优先从 Catalog 定位归属节点，再直连该节点 Agent 更新，
+	// 避免 VIP 落到非归属节点时 Agent API 404 或注册出重复副本导致更新不生效。
+	serviceID := instanceID
+	serviceName := ""
+	var tags []string
+	var meta map[string]string
+	address := ""
+	port := 0
+	nodeAddress := ""
+
+	if entries, ferr := mc.FindCatalogEntries(instanceID); ferr == nil && len(entries) > 0 {
+		e := entries[0]
+		serviceID = e.ServiceID
+		serviceName = e.ServiceName
+		tags = e.ServiceTags
+		meta = e.ServiceMeta
+		address = e.ServiceAddress
+		port = e.ServicePort
+		nodeAddress = e.Address
+	} else {
+		svc, _, aerr := mc.GetAPIClient().Agent().Service(instanceID, nil)
+		if aerr != nil {
+			return fmt.Errorf("获取实例失败: %w", aerr)
+		}
+		if svc == nil {
+			return fmt.Errorf("实例不存在: %s", instanceID)
+		}
+		serviceID = svc.ID
+		serviceName = svc.Service
+		tags = svc.Tags
+		meta = svc.Meta
+		address = svc.Address
+		port = svc.Port
 	}
 
 	// 更新字段
 	if req.Tags != nil {
-		service.Tags = req.Tags
+		tags = req.Tags
 	}
 	if req.Meta != nil {
-		service.Meta = req.Meta
+		meta = req.Meta
 	}
 	if req.Address != "" {
-		service.Address = req.Address
+		address = req.Address
 	}
 	if req.Port > 0 {
-		service.Port = req.Port
+		port = req.Port
 	}
 
 	registration := &api.AgentServiceRegistration{
-		ID:      service.ID,
-		Name:    service.Service,
-		Tags:    service.Tags,
-		Meta:    service.Meta,
-		Address: service.Address,
-		Port:    service.Port,
+		ID:      serviceID,
+		Name:    serviceName,
+		Tags:    tags,
+		Meta:    meta,
+		Address: address,
+		Port:    port,
 	}
 
 	// 健康检查：
@@ -316,16 +362,20 @@ func (l *UpdateInstanceLogic) UpdateInstance(groupID int64, instanceID string, r
 	//     "Invalid check: TTL must be > 0" 之类的错误）。
 	if req.Check != nil && req.Check.Type != "" {
 		reg := buildRegistration(&types.RegisterInstanceRequest{
-			ID:      service.ID,
-			Service: service.Service,
-			Address: service.Address,
-			Port:    service.Port,
+			ID:      serviceID,
+			Service: serviceName,
+			Address: address,
+			Port:    port,
 			Check:   req.Check,
 		})
 		registration.Check = reg.Check
 	}
 
-	if err := client.Agent().ServiceRegister(registration); err != nil {
+	if nodeAddress != "" {
+		if err := mc.RegisterServiceOnNode(nodeAddress, registration); err != nil {
+			return fmt.Errorf("更新实例失败: %w", err)
+		}
+	} else if err := mc.GetAPIClient().Agent().ServiceRegister(registration); err != nil {
 		return fmt.Errorf("更新实例失败: %w", err)
 	}
 
@@ -347,13 +397,13 @@ func NewDeleteInstanceLogic(ctx context.Context, svcCtx *svc.ServiceContext) *De
 }
 
 func (l *DeleteInstanceLogic) DeleteInstance(groupID int64, instanceID string) error {
-	client, addr, err := getConsulClientWithAddr(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return err
 	}
 
-	if err := consul.DeregisterService(client, instanceID); err != nil {
-		return fmt.Errorf("删除实例失败: %w", consul.FriendlyError(addr, err))
+	if err := mc.DeregisterService(instanceID); err != nil {
+		return fmt.Errorf("删除实例失败: %w", consul.FriendlyError(mc.Address(), err))
 	}
 
 	invalidateInstanceCache(l.ctx, l.svcCtx, groupID)
@@ -381,7 +431,7 @@ func NewBatchDeleteInstancesLogic(ctx context.Context, svcCtx *svc.ServiceContex
 //	[]string - 失败的实例ID
 //	error - 致命错误
 func (l *BatchDeleteInstancesLogic) BatchDeleteInstances(groupID int64, instanceIDs []string) (int, []string, error) {
-	client, addr, err := getConsulClientWithAddr(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -390,9 +440,15 @@ func (l *BatchDeleteInstancesLogic) BatchDeleteInstances(groupID int64, instance
 		return 0, nil, errors.New("未选择任何实例")
 	}
 
+	// 构建一次 Catalog 索引，批量注销复用，避免每个实例都全量扫描所有服务
+	index, err := consul.BuildCatalogServiceIndex(mc.GetAPIClient())
+	if err != nil {
+		return 0, nil, fmt.Errorf("查询集群实例失败: %w", consul.FriendlyError(mc.Address(), err))
+	}
+
 	// 并行注销（有界并发），避免逐个串行等待
 	errs := parallel.ForEach(instanceIDs, l.svcCtx.ConsulConcurrency(), func(_ int, id string) error {
-		return consul.DeregisterService(client, id)
+		return mc.DeregisterServiceWithIndex(id, index)
 	})
 
 	invalidateInstanceCache(l.ctx, l.svcCtx, groupID)
@@ -405,7 +461,7 @@ func (l *BatchDeleteInstancesLogic) BatchDeleteInstances(groupID int64, instance
 		}
 		sort.Strings(failed)
 		return success, failed, fmt.Errorf("部分删除失败（成功 %d，失败 %d）: %v（地址: %s）",
-			success, len(failed), failed, addr)
+			success, len(failed), failed, mc.Address())
 	}
 
 	return success, nil, nil
@@ -559,10 +615,11 @@ func buildRegistration(instance *types.RegisterInstanceRequest) *api.AgentServic
 //	int - 失败数量
 //	error - 致命错误（解析失败等）
 func (l *ImportInstancesLogic) ImportInstances(groupID int64, format string, data []byte, overwrite bool) (int, int, int, error) {
-	client, err := getConsulClient(l.ctx, l.svcCtx, groupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, groupID)
 	if err != nil {
 		return 0, 0, 0, err
 	}
+	client := mc.GetAPIClient()
 
 	var instances []types.RegisterInstanceRequest
 
@@ -602,7 +659,7 @@ func (l *ImportInstancesLogic) ImportInstances(groupID int64, format string, dat
 	}
 
 	// 集群去重：清理其他节点上的同名实例
-	_, _ = dedupClusterRegistrations(client, instances)
+	_, _ = dedupClusterRegistrations(mc, instances)
 
 	// 并行注册（内存去重 + 并发写入）
 	success, skipped, failed, errs := registerInstancesParallel(client, l.svcCtx, instances, existing, overwrite)
@@ -950,10 +1007,11 @@ func NewBatchRegisterInstancesLogic(ctx context.Context, svcCtx *svc.ServiceCont
 //	[]string - 展开后的实例 ID 列表
 //	error - 致命错误
 func (l *BatchRegisterInstancesLogic) BatchRegisterInstances(req *types.BatchRegisterRequest) (int, int, int, []string, error) {
-	client, err := getConsulClient(l.ctx, l.svcCtx, req.GroupID)
+	mc, err := l.svcCtx.GetConsulClient(l.ctx, req.GroupID)
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
+	client := mc.GetAPIClient()
 
 	// 构建目标实例集合
 	targets, err := buildBatchTargets(req)
@@ -967,7 +1025,7 @@ func (l *BatchRegisterInstancesLogic) BatchRegisterInstances(req *types.BatchReg
 	}
 
 	// 集群去重：清理其他节点上的同名实例
-	_, _ = dedupClusterRegistrations(client, targets)
+	_, _ = dedupClusterRegistrations(mc, targets)
 
 	// 本地已存在实例集合（用于跳过/覆盖判断）
 	existing := map[string]bool{}

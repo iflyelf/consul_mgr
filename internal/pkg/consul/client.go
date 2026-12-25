@@ -2,9 +2,10 @@ package consul
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/hashicorp/consul/api"
@@ -19,6 +20,7 @@ type Client struct {
 	address    string
 	token      string
 	datacenter string
+	httpClient *http.Client
 }
 
 // Config Consul 配置
@@ -42,7 +44,7 @@ func NewClient(cfg *Config) (*Client, error) {
 	if cfg.Timeout > 0 {
 		timeout = cfg.Timeout
 	}
-	config.HttpClient = &http.Client{
+	httpClient := &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy: nil, // 不使用代理
@@ -54,6 +56,7 @@ func NewClient(cfg *Config) (*Client, error) {
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
+	config.HttpClient = httpClient
 
 	client, err := api.NewClient(config)
 	if err != nil {
@@ -66,6 +69,7 @@ func NewClient(cfg *Config) (*Client, error) {
 		address:    cfg.Address,
 		token:      cfg.Token,
 		datacenter: cfg.Datacenter,
+		httpClient: httpClient,
 	}, nil
 }
 
@@ -155,33 +159,235 @@ func (c *Client) RegisterService(registration *api.AgentServiceRegistration) err
 	return nil
 }
 
-// DeregisterService 注销服务实例（支持集群）
+// CatalogServiceIndex 按 ServiceID 归类的集群 Catalog 条目索引
+type CatalogServiceIndex map[string][]*api.CatalogService
+
+// BuildCatalogServiceIndex 扫描集群全部服务，建立 ServiceID -> Catalog 条目索引
+//
+// 说明：Consul 没有按 ServiceID 直接查询 Catalog 的接口，批量删除时先构建一次索引，
+// 避免每个实例都全量扫描所有服务。
+func BuildCatalogServiceIndex(client *api.Client) (CatalogServiceIndex, error) {
+	services, _, err := client.Catalog().Services(nil)
+	if err != nil {
+		return nil, fmt.Errorf("查询服务列表失败: %w", err)
+	}
+
+	names := make([]string, 0, len(services))
+	for name := range services {
+		names = append(names, name)
+	}
+
+	type result struct {
+		name    string
+		entries []*api.CatalogService
+		err     error
+	}
+	results := parallel.Map(names, parallel.DefaultConcurrency, func(name string) result {
+		entries, _, eerr := client.Catalog().Service(name, "", nil)
+		return result{name: name, entries: entries, err: eerr}
+	})
+
+	index := make(CatalogServiceIndex)
+	for _, r := range results {
+		if r.err != nil {
+			return nil, fmt.Errorf("查询服务 %s 实例失败: %w", r.name, r.err)
+		}
+		for _, e := range r.entries {
+			if e == nil || e.ServiceID == "" {
+				continue
+			}
+			index[e.ServiceID] = append(index[e.ServiceID], e)
+		}
+	}
+	return index, nil
+}
+
+// findCatalogEntries 查找指定 ServiceID 的 Catalog 条目
+func findCatalogEntries(client *api.Client, serviceID string) ([]*api.CatalogService, error) {
+	// 先按服务名直查（ServiceID 与 ServiceName 相同时可省去全量扫描）
+	if entries, _, err := client.Catalog().Service(serviceID, "", nil); err == nil {
+		var hits []*api.CatalogService
+		for _, e := range entries {
+			if e.ServiceID == serviceID {
+				hits = append(hits, e)
+			}
+		}
+		if len(hits) > 0 {
+			return hits, nil
+		}
+	}
+
+	index, err := BuildCatalogServiceIndex(client)
+	if err != nil {
+		return nil, err
+	}
+	return index[serviceID], nil
+}
+
+// FindCatalogEntries 查找 ServiceID 在集群 Catalog 中的条目
+// （供实例详情/更新等跨节点场景使用，避免 VIP 落到非归属节点时 Agent API 404）
+func (c *Client) FindCatalogEntries(serviceID string) ([]*api.CatalogService, error) {
+	return findCatalogEntries(c.client, serviceID)
+}
+
+// RegisterServiceOnNode 在指定节点 Agent 上注册/更新服务
+func (c *Client) RegisterServiceOnNode(nodeAddress string, registration *api.AgentServiceRegistration) error {
+	agentClient, err := c.agentClientForNode(nodeAddress)
+	if err != nil {
+		return err
+	}
+	if err := agentClient.Agent().ServiceRegister(registration); err != nil {
+		return fmt.Errorf("注册服务失败: %w", err)
+	}
+	return nil
+}
+
+// DeregisterService 注销服务实例（直达归属节点 Agent，彻底注销）
 //
 // 说明:
 //
-//	Consul 的 Agent.ServiceDeregister 只能注销「本 Agent 注册」的服务。
-//	集群中若服务注册在其他节点，本节点 Agent 会返回 404 Unknown service ID。
-//	此时回退到 Catalog.Deregister（可按节点注销集群中任意实例）。
+//	Consul 服务实际由注册它的节点 Agent 维护。若只调用 Catalog.Deregister，
+//	归属节点 Agent 会在 anti-entropy 周期（默认 1 分钟）把本地服务重新同步回
+//	Catalog，表现为「删除后一会儿又自动恢复」。
+//	因此必须：
+//	  1. 从 Catalog 定位该 ServiceID 所属的全部节点；
+//	  2. 直连各归属节点的 Agent API 执行 ServiceDeregister；
+//	  3. 再清理 Catalog 记录，保证列表立即一致。
 func (c *Client) DeregisterService(serviceID string) error {
-	return DeregisterService(c.client, serviceID)
+	entries, err := findCatalogEntries(c.client, serviceID)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		// Catalog 中已不存在：兼容刚注册尚未同步到 Catalog 的情况，尝试本地 Agent
+		derr := c.client.Agent().ServiceDeregister(serviceID)
+		if derr == nil || isUnknownServiceErr(derr) {
+			return nil
+		}
+		return fmt.Errorf("注销服务失败: %w", derr)
+	}
+	return c.deregisterCatalogEntries(entries, serviceID)
 }
 
-// DeregisterService 注销服务实例（包级函数，支持集群回退）
-func DeregisterService(client *api.Client, serviceID string) error {
-	err := client.Agent().ServiceDeregister(serviceID)
-	if err == nil {
-		return nil
+// DeregisterServiceWithIndex 使用已构建的 Catalog 索引注销实例（批量删除复用索引）
+func (c *Client) DeregisterServiceWithIndex(serviceID string, index CatalogServiceIndex) error {
+	entries := index[serviceID]
+	if len(entries) == 0 {
+		// Catalog 中已不存在：兼容刚注册尚未同步到 Catalog 的情况，尝试本地 Agent
+		derr := c.client.Agent().ServiceDeregister(serviceID)
+		if derr == nil || isUnknownServiceErr(derr) {
+			return nil
+		}
+		return fmt.Errorf("注销服务失败: %w", derr)
 	}
+	return c.deregisterCatalogEntries(entries, serviceID)
+}
 
-	// 仅当「本 Agent 不认识该服务」时才走 Catalog 回退
-	if !isUnknownServiceErr(err) {
-		return fmt.Errorf("注销服务失败: %w", err)
-	}
+// deregisterCatalogEntries 按 Catalog 条目定位归属节点并彻底注销
+func (c *Client) deregisterCatalogEntries(entries []*api.CatalogService, serviceID string) error {
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e == nil || e.ServiceID != serviceID || seen[e.Node] {
+			continue
+		}
+		seen[e.Node] = true
 
-	if cerr := DeregisterFromCatalog(client, serviceID); cerr != nil {
-		return fmt.Errorf("注销服务失败: %w", cerr)
+		nodeAddr := e.Address
+		if nodeAddr == "" {
+			if node, _, nerr := c.client.Catalog().Node(e.Node, nil); nerr == nil &&
+				node != nil && node.Node != nil {
+				nodeAddr = node.Node.Address
+			}
+		}
+		if err := c.DeregisterInstance(e.Node, nodeAddr, serviceID); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// DeregisterInstance 注销指定节点上的实例
+//
+// 说明：调用方已知实例归属节点时使用（如健康检查/去重结果已带节点信息）。
+func (c *Client) DeregisterInstance(node, nodeAddress, serviceID string) error {
+	if nodeAddress == "" {
+		return fmt.Errorf("注销实例失败: 节点 %s 缺少地址，无法直连 Agent", node)
+	}
+	agentClient, err := c.agentClientForNode(nodeAddress)
+	if err != nil {
+		return fmt.Errorf("注销实例失败: 创建节点 %s(%s) Agent 客户端失败: %w", node, nodeAddress, err)
+	}
+
+	// 关键步骤：直连归属节点 Agent 注销本地注册，阻止 anti-entropy 重新同步
+	if derr := agentClient.Agent().ServiceDeregister(serviceID); derr != nil && !isUnknownServiceErr(derr) {
+		return fmt.Errorf("注销节点 %s(%s) 本地服务失败: %w", node, nodeAddress, derr)
+	}
+
+	// 立即清理 Catalog 记录（Agent 同步存在延迟；若服务仅为 Catalog 注册，这里也负责删除）
+	if _, cerr := c.client.Catalog().Deregister(&api.CatalogDeregistration{
+		Node:      node,
+		ServiceID: serviceID,
+	}, nil); cerr != nil {
+		return fmt.Errorf("清理节点 %s 的 Catalog 记录失败: %w", node, cerr)
+	}
+	return nil
+}
+
+// agentClientForNode 为指定节点构造直连 Agent API 的客户端
+//
+// 说明：服务组的 Consul 地址可能是负载均衡/网关（如 10.1.230.8:8500），
+// 请求会被转发到任意 Server 节点；而 Agent API 只能操作本节点本地注册的服务。
+// 因此需要按节点地址直连归属节点 Agent（沿用原地址的协议与端口）。
+func (c *Client) agentClientForNode(nodeAddress string) (*api.Client, error) {
+	scheme, baseHostPort := splitConsulAddress(c.address)
+	_, port, err := net.SplitHostPort(baseHostPort)
+	if err != nil || port == "" {
+		port = "8500"
+	}
+
+	host := strings.TrimSpace(nodeAddress)
+	if strings.Contains(host, "://") {
+		if u, uerr := url.Parse(host); uerr == nil {
+			host = u.Hostname()
+		}
+	}
+	if h, _, herr := net.SplitHostPort(host); herr == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return nil, fmt.Errorf("节点地址为空")
+	}
+
+	cfg := api.DefaultConfig()
+	cfg.Scheme = scheme
+	cfg.Address = net.JoinHostPort(host, port)
+	cfg.Token = c.token
+	cfg.Datacenter = c.datacenter
+	cfg.HttpClient = c.httpClient
+	return api.NewClient(cfg)
+}
+
+// splitConsulAddress 拆分 Consul 地址为协议与 host:port
+func splitConsulAddress(address string) (scheme, hostport string) {
+	scheme = "http"
+	hostport = strings.TrimSpace(address)
+	if strings.Contains(hostport, "://") {
+		if u, err := url.Parse(hostport); err == nil {
+			if u.Scheme != "" {
+				scheme = u.Scheme
+			}
+			hostport = u.Host
+		}
+	}
+	if hostport == "" {
+		hostport = "127.0.0.1:8500"
+	}
+	if _, _, err := net.SplitHostPort(hostport); err != nil {
+		// 未带端口时补默认端口
+		hostport = net.JoinHostPort(strings.Trim(hostport, "[]"), "8500")
+	}
+	return scheme, hostport
 }
 
 // isUnknownServiceErr 判断是否为「未知服务ID」错误
@@ -192,83 +398,6 @@ func isUnknownServiceErr(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "Unknown service ID") ||
 		strings.Contains(msg, "Unexpected response code: 404")
-}
-
-// DeregisterFromCatalog 通过 Catalog 在集群范围内注销实例
-//
-// 说明:
-//   - 先按服务名直接定位；若 ServiceID 与 ServiceName 不同，
-//     则并行扫描全部服务以找出该实例，再并行按节点注销；
-//   - 全流程并行，避免服务数量多时串行扫描导致缓慢。
-func DeregisterFromCatalog(client *api.Client, serviceID string) error {
-	// 先按服务名定位（ServiceID 可能与服务名不同，需回退全量扫描）
-	entries, _, err := client.Catalog().Service(serviceID, "", nil)
-	if err != nil || len(entries) == 0 {
-		all, _, aerr := client.Catalog().Services(nil)
-		if aerr != nil {
-			if err != nil {
-				return err
-			}
-			return aerr
-		}
-		names := make([]string, 0, len(all))
-		for name := range all {
-			names = append(names, name)
-		}
-
-		// 并行扫描各服务，收集匹配 ServiceID 的条目
-		found := parallel.Map(names, parallel.DefaultConcurrency, func(name string) []*api.CatalogService {
-			es, _, eerr := client.Catalog().Service(name, "", nil)
-			if eerr != nil {
-				return nil
-			}
-			var hit []*api.CatalogService
-			for _, e := range es {
-				if e.ServiceID == serviceID {
-					hit = append(hit, e)
-				}
-			}
-			return hit
-		})
-		entries = nil
-		for _, h := range found {
-			entries = append(entries, h...)
-		}
-	}
-
-	if len(entries) == 0 {
-		return fmt.Errorf("集群中未找到实例: %s", serviceID)
-	}
-
-	// 并行按节点注销
-	var (
-		mu      sync.Mutex
-		lastErr error
-	)
-	_ = parallel.ForEach(entries, parallel.DefaultConcurrency, func(_ int, e *api.CatalogService) error {
-		if _, derr := client.Catalog().Deregister(&api.CatalogDeregistration{
-			Node:      e.Node,
-			ServiceID: e.ServiceID,
-		}, nil); derr != nil {
-			mu.Lock()
-			lastErr = derr
-			mu.Unlock()
-		}
-		return nil
-	})
-	return lastErr
-}
-
-// DeregisterRemote 按节点注销实例（供集群去重等场景使用）
-func DeregisterRemote(client *api.Client, node, serviceID string) error {
-	_, err := client.Catalog().Deregister(&api.CatalogDeregistration{
-		Node:      node,
-		ServiceID: serviceID,
-	}, nil)
-	if err != nil {
-		return fmt.Errorf("按节点注销失败 %s@%s: %w", serviceID, node, err)
-	}
-	return nil
 }
 
 // GetServiceDetail 获取服务详情（包含健康检查信息）
