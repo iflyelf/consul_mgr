@@ -55,6 +55,17 @@ type Config struct {
 		MaxConcurrency    int    `json:",default=16,env=CONSUL_MAX_CONCURRENCY"` // 批量查询/操作并发上限
 	}
 
+	// Dedup 全集群定期自动去重配置。
+	// 同一 ServiceID 在多个节点重复注册时，保留固定写入节点（或已有节点中排序第一台）副本，
+	// 清理其他节点副本，避免重复数据长期残留。
+	Dedup struct {
+		Enabled         bool     `json:",default=true,env=DEDUP_ENABLED"`
+		IntervalSeconds int      `json:",default=3600,env=DEDUP_INTERVAL_SECONDS"`
+		RunOnStart      bool     `json:",default=true,env=DEDUP_RUN_ON_START"`
+		DryRun          bool     `json:",default=false,env=DEDUP_DRY_RUN"`
+		ExcludeServices []string `json:",default=[consul],env=DEDUP_EXCLUDE_SERVICES"`
+	}
+
 	Web struct {
 		Embedded  bool   `json:",default=true,env=WEB_EMBEDDED"`
 		StaticDir string `json:",default=./web/dist,env=WEB_STATIC_DIR"`

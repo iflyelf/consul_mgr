@@ -79,6 +79,18 @@ Redis:
   DB: 0
   TTL: 300
 
+Dedup:
+  # 全集群定时自动去重（同一 ServiceID 多节点重复注册时保留固定节点副本，清理其他副本）
+  Enabled: true
+  # 扫描周期（秒），默认 3600 = 1 小时
+  IntervalSeconds: 3600
+  # 服务启动时立即执行一次
+  RunOnStart: true
+  # 仅记录日志不实际删除（预检用）
+  DryRun: false
+  # 排除的服务名（consul 等每节点合法注册的服务不能去重）
+  ExcludeServices: [consul]
+
 Audit:
   Enabled: true
   RetentionDays: 90

@@ -26,6 +26,7 @@ import (
 	userHandler "github.com/iflyelf/consul_mgr/internal/handler/user"
 	userFieldHandler "github.com/iflyelf/consul_mgr/internal/handler/userfield"
 	"github.com/iflyelf/consul_mgr/internal/logic/apitoken"
+	instanceLogic "github.com/iflyelf/consul_mgr/internal/logic/instance"
 	userfieldLogic "github.com/iflyelf/consul_mgr/internal/logic/userfield"
 	"github.com/iflyelf/consul_mgr/internal/middleware"
 	"github.com/iflyelf/consul_mgr/internal/svc"
@@ -107,6 +108,8 @@ func main() {
 		logx.Errorf("写入同步配置种子失败: %v", err)
 	}
 	userfieldLogic.StartScheduler(schedCtx, ctx.DB, ctx.RawDB, ctx.Config)
+	// 启动全集群定期自动去重调度器（启动时可按配置执行一次 + 定时扫描）
+	instanceLogic.StartDedupScheduler(schedCtx, ctx)
 
 	// 启动信息
 	fmt.Printf("🚀 Starting Consul Manager Server\n")
