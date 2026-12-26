@@ -679,6 +679,11 @@ func registerHandlers(server *rest.Server, ctx *svc.ServiceContext) {
 		Path:    "/api/settings",
 		Handler: casdoorAuth.Handle(permissionMw.RequireAdmin()(settingHandler.UpdateSettingsHandler(ctx))),
 	})
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    "/api/settings/dedup/run",
+		Handler: casdoorAuth.Handle(permissionMw.RequireAdmin()(settingHandler.RunDedupHandler(ctx))),
+	})
 
 	// 角色管理
 	server.AddRoute(rest.Route{

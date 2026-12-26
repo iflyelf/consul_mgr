@@ -9,6 +9,7 @@
           </div>
           <div class="header-actions">
             <el-button :icon="Refresh" @click="load">刷新</el-button>
+            <el-button type="warning" :loading="runningDedup" @click="runDedup">立即执行一次去重</el-button>
             <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
           </div>
         </div>
@@ -42,9 +43,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
-import { listSettings, updateSettings } from '@/api/setting'
+import { listSettings, updateSettings, runDedupNow } from '@/api/setting'
 
 const saving = ref(false)
+const runningDedup = ref(false)
 const items = ref([])
 const form = ref({})
 const activeGroups = ref([])
@@ -92,6 +94,22 @@ const save = async () => {
 }
 
 onMounted(load)
+
+const runDedup = async () => {
+  runningDedup.value = true
+  try {
+    const res = await runDedupNow()
+    const s = res || {}
+    ElMessage.success(
+      `去重完成：重复实例 ${s.duplicates || 0} 个，清理副本 ${s.deleted || 0} 个，` +
+      `预检将删除 ${s.would_delete || 0} 个，失败 ${s.failed || 0} 个`
+    )
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    runningDedup.value = false
+  }
+}
 </script>
 
 <style scoped>

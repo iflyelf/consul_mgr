@@ -21,11 +21,11 @@ const clusterDedupLockKey int64 = 733001002
 
 // ClusterDedupSummary 全集群自动去重结果摘要
 type ClusterDedupSummary struct {
-	Groups      int // 扫描的服务组数量
-	Duplicates  int // 发现重复 ServiceID 数量
-	Deleted     int // 实际清理的重复副本数
-	WouldDelete int // 预检模式下将清理的副本数
-	Failed      int // 清理失败数
+	Groups      int `json:"groups"`       // 扫描的服务组数量
+	Duplicates  int `json:"duplicates"`   // 发现重复 ServiceID 数量
+	Deleted     int `json:"deleted"`      // 实际清理的重复副本数
+	WouldDelete int `json:"would_delete"` // 预检模式下将清理的副本数
+	Failed      int `json:"failed"`       // 清理失败数
 }
 
 type dedupGroupRow struct {
@@ -126,6 +126,20 @@ func runClusterDedupOnce(ctx context.Context, svcCtx *svc.ServiceContext) {
 	}
 	logx.Infof("[cluster-dedup] 自动去重完成: 服务组=%d 重复实例=%d 删除副本=%d 预检将删除=%d 失败=%d",
 		summary.Groups, summary.Duplicates, summary.Deleted, summary.WouldDelete, summary.Failed)
+}
+
+// RunClusterDedupNow 立即执行一次全集群去重（页面手动触发）。
+// 与定时任务共用分布式锁，避免多个任务同时执行；当前配置为 DryRun 时只预检不删除。
+func RunClusterDedupNow(ctx context.Context, svcCtx *svc.ServiceContext) (*ClusterDedupSummary, error) {
+	lock, ok, err := distlock.TryAcquire(ctx, svcCtx.RawDB, clusterDedupLockKey)
+	if err != nil {
+		return nil, fmt.Errorf("获取分布式锁失败: %w", err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("已有去重任务正在执行，请稍后再试")
+	}
+	defer lock.Release()
+	return RunClusterDedup(ctx, svcCtx)
 }
 
 // RunClusterDedup 扫描所有启用的服务组并清理跨节点重复的服务副本。

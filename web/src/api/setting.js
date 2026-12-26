@@ -9,3 +9,8 @@ export function listSettings() {
 export function updateSettings(settings) {
   return request({ url: '/settings', method: 'put', data: { settings } })
 }
+
+// 立即执行一次全集群自动去重
+export function runDedupNow() {
+  return request({ url: '/settings/dedup/run', method: 'post' })
+}

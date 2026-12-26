@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	instanceLogic "github.com/iflyelf/consul_mgr/internal/logic/instance"
 	"github.com/iflyelf/consul_mgr/internal/pkg/response"
 	"github.com/iflyelf/consul_mgr/internal/setting"
 	"github.com/iflyelf/consul_mgr/internal/svc"
@@ -70,4 +71,16 @@ func needsAutoCreds(applied []string) bool {
 		}
 	}
 	return false
+}
+
+// RunDedupHandler 立即执行一次全集群自动去重（页面按钮触发）
+func RunDedupHandler(ctx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		summary, err := instanceLogic.RunClusterDedupNow(r.Context(), ctx)
+		if err != nil {
+			response.Error(w, 500, err.Error())
+			return
+		}
+		response.Success(w, summary)
+	}
 }
