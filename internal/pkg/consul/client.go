@@ -243,9 +243,10 @@ func (c *Client) RegisterServiceOnNode(nodeAddress string, registration *api.Age
 	return nil
 }
 
-// pickTargetNode 从集群节点中选出固定写入节点：
-// 优先匹配 baseAddress 指向的节点地址（直连单节点场景），否则按节点名排序取第一个。
-func pickTargetNode(nodes []*api.Node, baseAddress string) (string, string) {
+// orderedTargetNodes 按优先级返回候选写入节点：
+// 优先匹配 baseAddress 指向的节点地址（直连单节点场景），其余按节点名排序，
+// 保证通过 VIP 也能自动、稳定、可重复地选出固定写入节点。
+func orderedTargetNodes(nodes []*api.Node, baseAddress string) []*api.Node {
 	baseHost := ""
 	if _, hostPort := splitConsulAddress(baseAddress); hostPort != "" {
 		if h, _, err := net.SplitHostPort(hostPort); err == nil {
@@ -260,25 +261,57 @@ func pickTargetNode(nodes []*api.Node, baseAddress string) (string, string) {
 		valid = append(valid, n)
 	}
 	if len(valid) == 0 {
-		return "", ""
+		return nil
 	}
-	if baseHost != "" {
-		for _, n := range valid {
-			if strings.EqualFold(strings.TrimSpace(n.Address), baseHost) {
-				return n.Node, n.Address
-			}
+	sort.SliceStable(valid, func(i, j int) bool {
+		mi := baseHost != "" && strings.EqualFold(strings.TrimSpace(valid[i].Address), baseHost)
+		mj := baseHost != "" && strings.EqualFold(strings.TrimSpace(valid[j].Address), baseHost)
+		if mi != mj {
+			return mi
 		}
-	}
-	sort.Slice(valid, func(i, j int) bool { return valid[i].Node < valid[j].Node })
-	return valid[0].Node, valid[0].Address
+		return valid[i].Node < valid[j].Node
+	})
+	return valid
 }
 
-// TargetNode 返回集群固定写入节点（按节点名稳定选择，避免 VIP 随机落到不同节点产生重复副本）。
+// pickTargetNode 从集群节点中选出固定写入节点。
+func pickTargetNode(nodes []*api.Node, baseAddress string) (string, string) {
+	ordered := orderedTargetNodes(nodes, baseAddress)
+	if len(ordered) == 0 {
+		return "", ""
+	}
+	return ordered[0].Node, ordered[0].Address
+}
+
+// TargetNode 返回集群固定写入节点：
+// 通过已配置的 VIP/地址查询 Catalog 节点列表，自动获取节点信息并探测可达性，
+// 优先选择排序/直连优先后第一个可达节点，避免 VIP 随机落到不同节点产生重复副本。
 func (c *Client) TargetNode() (nodeName, nodeAddress string, err error) {
 	nodes, _, nerr := c.client.Catalog().Nodes(&api.QueryOptions{RequireConsistent: true})
 	if nerr == nil {
-		if name, addr := pickTargetNode(nodes, c.address); name != "" {
-			return name, addr, nil
+		candidates := orderedTargetNodes(nodes, c.address)
+		if len(candidates) > 0 {
+			// 并行探测各节点 Agent 是否可达，按优先级取第一个可达节点；
+			// 全部探测失败时仍返回优先级最高的节点，由后续写入返回明确错误。
+			reachable := make([]bool, len(candidates))
+			_ = parallel.ForEach(candidates, parallel.DefaultConcurrency, func(i int, n *api.Node) error {
+				agentClient, aerr := c.agentClientForNode(n.Address)
+				if aerr != nil {
+					return nil
+				}
+				if _, serr := agentClient.Agent().Self(); serr == nil {
+					reachable[i] = true
+				}
+				return nil
+			})
+			chosen := candidates[0]
+			for i, ok := range reachable {
+				if ok {
+					chosen = candidates[i]
+					break
+				}
+			}
+			return chosen.Node, chosen.Address, nil
 		}
 	}
 	// 兜底：从当前连接 Agent 获取节点名与 LAN 地址

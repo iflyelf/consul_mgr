@@ -31,3 +31,19 @@ func TestPickTargetNode(t *testing.T) {
 		t.Fatalf("got %s/%s, want empty", name, addr)
 	}
 }
+
+func TestOrderedTargetNodes(t *testing.T) {
+	nodes := []*api.Node{
+		{Node: "mwc-03", Address: "10.1.230.30"},
+		{Node: "mwc-01", Address: "10.1.230.28"},
+		{Node: "mwc-02", Address: "10.1.230.29"},
+	}
+	ordered := orderedTargetNodes(nodes, "10.1.230.8:8500")
+	if len(ordered) != 3 || ordered[0].Node != "mwc-01" || ordered[1].Node != "mwc-02" || ordered[2].Node != "mwc-03" {
+		t.Fatalf("unexpected order: %+v", ordered)
+	}
+	ordered = orderedTargetNodes(nodes, "10.1.230.30:8500")
+	if len(ordered) != 3 || ordered[0].Node != "mwc-03" || ordered[1].Node != "mwc-01" {
+		t.Fatalf("unexpected direct-node order: %+v", ordered)
+	}
+}
