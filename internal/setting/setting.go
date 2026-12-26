@@ -43,6 +43,27 @@ var Registry = []Item{
 		Get: func(c *config.Config) string { return strings.Join(c.Security.CORSAllowedOrigins, ",") },
 		Set: func(c *config.Config, v string) { c.Security.CORSAllowedOrigins = splitTrim(v) }},
 
+	// 全集群自动去重
+	{Key: "dedup.enabled", Group: "全集群自动去重", Label: "启用全集群定期自动去重", Type: "bool",
+		Get: func(c *config.Config) string { return strconv.FormatBool(c.Dedup.Enabled) },
+		Set: func(c *config.Config, v string) { c.Dedup.Enabled = v == "true" }},
+	{Key: "dedup.interval_seconds", Group: "全集群自动去重", Label: "扫描周期（秒）", Type: "int",
+		Get: func(c *config.Config) string { return strconv.Itoa(c.Dedup.IntervalSeconds) },
+		Set: func(c *config.Config, v string) {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				c.Dedup.IntervalSeconds = n
+			}
+		}},
+	{Key: "dedup.run_on_start", Group: "全集群自动去重", Label: "服务启动时立即执行一次", Type: "bool",
+		Get: func(c *config.Config) string { return strconv.FormatBool(c.Dedup.RunOnStart) },
+		Set: func(c *config.Config, v string) { c.Dedup.RunOnStart = v == "true" }},
+	{Key: "dedup.dry_run", Group: "全集群自动去重", Label: "预检模式（仅记录日志不实际删除）", Type: "bool",
+		Get: func(c *config.Config) string { return strconv.FormatBool(c.Dedup.DryRun) },
+		Set: func(c *config.Config, v string) { c.Dedup.DryRun = v == "true" }},
+	{Key: "dedup.exclude_services", Group: "全集群自动去重", Label: "排除服务名（逗号分隔）", Type: "list",
+		Get: func(c *config.Config) string { return strings.Join(c.Dedup.ExcludeServices, ",") },
+		Set: func(c *config.Config, v string) { c.Dedup.ExcludeServices = splitTrim(v) }},
+
 	// 审计
 	{Key: "audit.enabled", Group: "审计日志", Label: "启用审计日志", Type: "bool",
 		Get: func(c *config.Config) string { return strconv.FormatBool(c.Audit.Enabled) },

@@ -46,32 +46,62 @@ type duplicateTask struct {
 }
 
 // StartDedupScheduler 启动全集群定期自动去重调度器。
-// 多副本部署时通过 PostgreSQL advisory lock 保证同一时刻仅一个副本执行。
+// 多副本部署时通过 PostgreSQL advisory lock 保证同一时刻仅一个副本执行；
+// 每 5 秒检查一次配置快照，页面修改开关/周期/预检/排除服务后可即时生效。
 func StartDedupScheduler(ctx context.Context, svcCtx *svc.ServiceContext) {
-	cfg := svcCtx.Config()
-	if !cfg.Dedup.Enabled {
-		logx.Infof("[cluster-dedup] 全集群自动去重已关闭")
-		return
-	}
-	interval := time.Duration(cfg.Dedup.IntervalSeconds) * time.Second
-	if interval <= 0 {
-		interval = time.Hour
-	}
-	logx.Infof("[cluster-dedup] 已启用全集群定时自动去重: 周期=%s 启动执行=%v 预检=%v 排除服务=%v",
-		interval, cfg.Dedup.RunOnStart, cfg.Dedup.DryRun, cfg.Dedup.ExcludeServices)
-
 	go func() {
-		if cfg.Dedup.RunOnStart {
-			runClusterDedupOnce(ctx, svcCtx)
+		cfg := svcCtx.Config()
+		enabled := cfg.Dedup.Enabled
+		lastRun := time.Now()
+		if enabled {
+			interval := time.Duration(cfg.Dedup.IntervalSeconds) * time.Second
+			if interval <= 0 {
+				interval = time.Hour
+			}
+			logx.Infof("[cluster-dedup] 已启用全集群定时自动去重: 周期=%s 启动执行=%v 预检=%v 排除服务=%v",
+				interval, cfg.Dedup.RunOnStart, cfg.Dedup.DryRun, cfg.Dedup.ExcludeServices)
+			if cfg.Dedup.RunOnStart {
+				lastRun = time.Now()
+				runClusterDedupOnce(ctx, svcCtx)
+			}
+		} else {
+			logx.Infof("[cluster-dedup] 全集群自动去重未启用（可在页面「系统设置 → 全集群自动去重」中开启）")
 		}
-		ticker := time.NewTicker(interval)
+
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				runClusterDedupOnce(ctx, svcCtx)
+			case now := <-ticker.C:
+				cfg := svcCtx.Config()
+				if !cfg.Dedup.Enabled {
+					if enabled {
+						logx.Infof("[cluster-dedup] 页面配置已关闭全集群自动去重")
+						enabled = false
+					}
+					continue
+				}
+				if !enabled {
+					enabled = true
+					lastRun = now
+					interval := time.Duration(cfg.Dedup.IntervalSeconds) * time.Second
+					if interval <= 0 {
+						interval = time.Hour
+					}
+					logx.Infof("[cluster-dedup] 页面配置已开启全集群自动去重，立即执行一次（周期=%s，预检=%v）", interval, cfg.Dedup.DryRun)
+					runClusterDedupOnce(ctx, svcCtx)
+					continue
+				}
+				interval := time.Duration(cfg.Dedup.IntervalSeconds) * time.Second
+				if interval <= 0 {
+					interval = time.Hour
+				}
+				if now.Sub(lastRun) >= interval {
+					lastRun = now
+					runClusterDedupOnce(ctx, svcCtx)
+				}
 			}
 		}
 	}()
